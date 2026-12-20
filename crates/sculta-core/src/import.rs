@@ -638,7 +638,7 @@ fn read_texture(
         })
         .unwrap_or([0; 4]);
     let name = img.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-    Some(Texture { name, mime, data, sampler })
+    Some(Texture { name, mime, data, sampler, uri: None })
 }
 
 pub(crate) type GroupFrames = std::collections::BTreeMap<String, crate::instancing::Trs>;
@@ -940,6 +940,12 @@ pub(crate) fn read_glb_geometry(
         let Some(mobj) = meshes_arr.get(mesh_idx) else { continue };
         let Some(prims) = mobj.get("primitives").and_then(|v| v.as_array()) else { continue };
         let flip_winding = mat4_det3(&world_m) < 0.0;
+        // The node origin becomes the part pivot, so a re-export keeps hinge/handle origins.
+        let node_origin = if convert_yup {
+            [world_m[0][3], -world_m[2][3], world_m[1][3]]
+        } else {
+            [world_m[0][3], world_m[1][3], world_m[2][3]]
+        };
         for prim in prims {
             // TRIANGLES (default) or TRIANGLE_STRIP.
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
@@ -1190,6 +1196,8 @@ pub(crate) fn read_glb_geometry(
                         double_sided,
                         base_color_tex,
                         emissive_tex,
+                        // shortcut: occlusionTexture / TEXCOORD_1 are not read back; re-run bake_ao_tex after load().
+                        ..Default::default()
                     });
                     mat_map.insert(mi, (slot, uv_xf));
                     Some((slot, uv_xf))
@@ -1287,6 +1295,9 @@ pub(crate) fn read_glb_geometry(
                 }
                 drop_unused_default_slot(&mut out);
                 ensure_outward_winding_if_closed(&mut out);
+                if node_origin.iter().any(|c| c.abs() > 1e-9) {
+                    out.pivot = Some(crate::mesh::Pivot::Point(node_origin));
+                }
                 let mut segments = Vec::new();
                 let mut parent = group;
                 while let Some(i) = parent {

@@ -775,23 +775,26 @@ fn keep_decision(op: BoolOp, is_a: bool, loc: Loc) -> Option<bool> {
 }
 
 /// High bit of a triangle's `tag_idx` (and of the `op_id` stash during cleanup): the low bits then
-/// index a [`ColorSrc`] instead of the tag table. Only faces with a color per corner get one, so
-/// parts without colors intern, split and clean up exactly as before.
+/// index a [`ColorSrc`] instead of the tag table. Only faces with a color or UV per corner get one,
+/// so parts without them intern, split and clean up exactly as before.
 const COLOR_SRC_BIT: u32 = 1 << 31;
 
-/// A source face with a color per corner, in working space. Every output face that comes from it
-/// takes the color at each of its corners from where that corner lies on it, after cleanup, so
-/// welds, T-junction splits and flips need not carry colors.
+/// A source face with a color and/or UV per corner, in working space. Every output face that comes
+/// from it takes the color and UV at each of its corners from where that corner lies on it, after
+/// cleanup, so welds, T-junction splits and flips need not carry them (UVs are linear on the face,
+/// so projection UVs stay exact on the pieces).
 struct ColorSrc {
     /// The face's entry in the tag table.
     tag_idx: u32,
-    /// The face's triangles and their corner colors.
+    /// The face's triangles and their corner colors (empty when the face has none).
     tris: SmallVec<[([Vec3; 3], crate::spatial::CornerColors); 2]>,
+    /// The face's triangles and their corner UVs as `[u, v, 0, 0]` (empty when the face has none).
+    uv_tris: SmallVec<[([Vec3; 3], crate::spatial::CornerColors); 2]>,
 }
 
 impl ColorSrc {
-    /// `tag_idx` for a face without per-corner colors; otherwise a new [`ColorSrc`] for face `fi`
-    /// and its index with [`COLOR_SRC_BIT`] set.
+    /// `tag_idx` for a face without per-corner colors or UVs; otherwise a new [`ColorSrc`] for
+    /// face `fi` and its index with [`COLOR_SRC_BIT`] set.
     fn intern(mesh: &PolyMesh, fi: usize, nf_frame: &NormFrame, tag_idx: u32, srcs: &mut Vec<ColorSrc>) -> u32 {
         if srcs.len() >= COLOR_SRC_BIT as usize {
             return tag_idx;
@@ -805,20 +808,44 @@ impl ColorSrc {
 
     fn from_face(mesh: &PolyMesh, fi: usize, nf_frame: &NormFrame, tag_idx: u32) -> Option<Self> {
         let f = &mesh.faces[fi];
-        if f.colors.is_empty() || f.colors.len() != f.verts.len() {
+        let n = f.verts.len();
+        let has_colors = f.colors.len() == n && n > 0;
+        let has_uvs = f.uvs.len() == n && n > 0;
+        if !has_colors && !has_uvs {
             return None;
         }
-        let tris = mesh
-            .triangulate_face_corners(fi)
-            .into_iter()
-            .map(|t| (t.map(|ci| nf_frame.to_norm(mesh.verts[f.verts[ci]])), t.map(|ci| f.colors[ci])))
-            .collect();
-        Some(Self { tag_idx, tris })
+        let corners = mesh.triangulate_face_corners(fi);
+        let pos = |t: [usize; 3]| t.map(|ci| nf_frame.to_norm(mesh.verts[f.verts[ci]]));
+        let tris = if has_colors {
+            corners.iter().map(|&t| (pos(t), t.map(|ci| f.colors[ci]))).collect()
+        } else {
+            SmallVec::new()
+        };
+        let uv_tris = if has_uvs {
+            corners.iter().map(|&t| (pos(t), t.map(|ci| [f.uvs[ci][0], f.uvs[ci][1], 0.0, 0.0]))).collect()
+        } else {
+            SmallVec::new()
+        };
+        Some(Self { tag_idx, tris, uv_tris })
     }
 
-    /// The color at `p`: interpolated at the point of the face nearest to `p`.
-    fn color_at(&self, p: Vec3) -> [f32; 4] {
-        crate::spatial::nearest_corner_color(p, self.tris.iter().map(|(v, c)| (v, c))).unwrap_or([1.0; 4])
+    /// Set the colors and UVs of `face` (corners at `verts`) from this source face; clears them
+    /// when the source has none.
+    fn paint(&self, face: &mut Face, verts: &[Vec3]) {
+        let at = |tris: &[([Vec3; 3], crate::spatial::CornerColors)], p: Vec3| {
+            crate::spatial::nearest_corner_color(p, tris.iter().map(|(v, c)| (v, c))).unwrap_or([1.0; 4])
+        };
+        face.colors.clear();
+        if !self.tris.is_empty() {
+            face.colors.extend(face.verts.iter().map(|&vi| at(&self.tris, verts[vi])));
+        }
+        face.uvs.clear();
+        if !self.uv_tris.is_empty() {
+            face.uvs.extend(face.verts.iter().map(|&vi| {
+                let c = at(&self.uv_tris, verts[vi]);
+                [c[0], c[1]]
+            }));
+        }
     }
 }
 
@@ -1717,7 +1744,6 @@ impl<'a> PreparedCsgA<'a> {
                     for f in &mut m.faces {
                         (f.mat_id, f.surface) = remap_face_refs(f, b_mat_remap, b_surf_offset);
                         f.op_id = op_id;
-                        f.uvs.clear();
                         if let Some(tag) = b_tag {
                             f.add_tag(tag);
                         }
@@ -1934,9 +1960,6 @@ struct PreparedSplice {
     patch_faces: Vec<Face>,
 }
 
-/// UVs a kept face gives up in the result (its colors stay on it), to restore on undo.
-type SavedFaceAttr = (usize, Vec<[f32; 2]>);
-
 struct SavedSplice {
     orig_nv: usize,
     orig_nf: usize,
@@ -1945,7 +1968,6 @@ struct SavedSplice {
     kept_to_orig_v: Option<Vec<usize>>,
     removed_patch: Vec<(usize, Face)>,
     kept_op_ids: Vec<u32>,
-    saved_attrs: Vec<SavedFaceAttr>,
     materials: Vec<crate::mesh::Material>,
     surfaces: Vec<crate::analytic::AnalyticSurface>,
     shell_a: PolyMesh,
@@ -1959,7 +1981,6 @@ impl SavedSplice {
         out.surfaces = self.surfaces.clone();
         out.faces = Vec::with_capacity(self.orig_nf);
         let mut patch_it = self.removed_patch.iter().peekable();
-        let mut attr_it = self.saved_attrs.iter().peekable();
         let mut ki = 0usize;
         for fi in 0..self.orig_nf {
             if let Some((_, pf)) = patch_it.next_if(|(pfi, _)| *pfi == fi) {
@@ -1972,9 +1993,6 @@ impl SavedSplice {
                     }
                 }
                 f.op_id = self.kept_op_ids[ki];
-                if let Some((_, uvs)) = attr_it.next_if(|(aki, _)| *aki == ki) {
-                    f.uvs = uvs.clone();
-                }
                 out.faces.push(f);
                 ki += 1;
             }
@@ -2380,9 +2398,8 @@ impl LocalPatch {
         out.faces.reserve_exact(self.keep.len() + prep.patch_faces.len());
         for &fi in &self.keep {
             let mut f = a.faces[fi].clone();
-            // Same attributes a global boolean gives every surviving face of A: its colors, and no UVs.
+            // Same attributes a global boolean gives every surviving face of A: its colors and UVs.
             f.op_id = op_id;
-            f.uvs.clear();
             out.faces.push(f);
         }
         out.faces.extend(prep.patch_faces);
@@ -2412,14 +2429,10 @@ impl LocalPatch {
         let mut kept_faces = Vec::with_capacity(kept_len + prep.patch_faces.len());
         let mut kept_op_ids = Vec::with_capacity(kept_len);
         let mut removed_patch = Vec::with_capacity(self.patch.len());
-        let mut saved_attrs: Vec<SavedFaceAttr> = Vec::new();
         let mut ki = 0usize;
         for (fi, mut f) in a.faces.drain(..).enumerate() {
             if ki < kept_len && self.keep[ki] == fi {
                 kept_op_ids.push(f.op_id);
-                if !f.uvs.is_empty() {
-                    saved_attrs.push((ki, std::mem::take(&mut f.uvs)));
-                }
                 f.op_id = op_id;
                 kept_faces.push(f);
                 ki += 1;
@@ -2467,7 +2480,6 @@ impl LocalPatch {
             kept_to_orig_v,
             removed_patch,
             kept_op_ids,
-            saved_attrs,
             materials,
             surfaces,
             shell_a,
@@ -3003,7 +3015,7 @@ fn assemble_clean_mesh(
         let mut tid = f.op_id as usize;
         if f.op_id & COLOR_SRC_BIT != 0 {
             if let Some(src) = color_srcs.get((f.op_id & !COLOR_SRC_BIT) as usize) {
-                f.colors = f.verts.iter().map(|&vi| src.color_at(m.verts[vi])).collect();
+                src.paint(f, &m.verts);
                 tid = src.tag_idx as usize;
             }
         }
@@ -3711,19 +3723,18 @@ fn simplify_coplanar_mesh(mesh: &mut PolyMesh, fz: &Frozen) -> bool {
             if v_faces[u].len() < 3 {
                 continue;
             }
-            // Check distinct plane normals, consistent material, and analytic surface groups across incident faces of `u`
+            // Check distinct plane normals, one material per plane, and analytic surface groups across incident faces of `u`.
+            // Two planes of different materials are fine: `u` then sits on their ridge, which is the material boundary,
+            // and the plane constraint below only lets it slide along that ridge, so the boundary keeps its exact shape
+            // (welded details of another material — rivets, bolts — otherwise leave every split vertex on their rim).
             let mut planes: SmallVec<[Vec3; 3]> = SmallVec::new();
+            let mut plane_mats: SmallVec<[u16; 3]> = SmallVec::new();
             let mut surfs: SmallVec<[Option<SurfaceRef>; 3]> = SmallVec::new();
-            let mat0 = mesh.faces[v_faces[u][0] as usize].mat_id;
             let mut skip = false;
             // The source face of the faces in each plane; see the check below.
             let mut plane_srcs: SmallVec<[(Vec3, u32); 2]> = SmallVec::new();
             for &fi32 in &v_faces[u] {
                 let fi = fi32 as usize;
-                if mesh.faces[fi].mat_id != mat0 {
-                    skip = true;
-                    break;
-                }
                 let s = mesh.faces[fi].surface;
                 if !surfs.contains(&s) {
                     if surfs.len() >= 2 {
@@ -3737,13 +3748,22 @@ fn simplify_coplanar_mesh(mesh: &mut PolyMesh, fz: &Frozen) -> bool {
                     skip = true;
                     break;
                 }
-                if !planes.iter().any(|p| p.dot(n) > 1.0 - 1e-6) {
-                    if planes.len() >= 2 {
-                        // Corner with >=3 distinct planes: preserve exact geometry!
+                match planes.iter().position(|p| p.dot(n) > 1.0 - 1e-6) {
+                    Some(k) if plane_mats[k] != mesh.faces[fi].mat_id => {
+                        // Material boundary inside one plane: a collapse would move it.
                         skip = true;
                         break;
                     }
-                    planes.push(n);
+                    Some(_) => {}
+                    None => {
+                        if planes.len() >= 2 {
+                            // Corner with >=3 distinct planes: preserve exact geometry!
+                            skip = true;
+                            break;
+                        }
+                        planes.push(n);
+                        plane_mats.push(mesh.faces[fi].mat_id);
+                    }
                 }
                 // A collapse reshapes the faces of one plane among themselves; between two source
                 // faces, one of them colored, that would stretch one face's colors over the other.
@@ -6513,6 +6533,52 @@ pub fn has_overlapping_components(mesh: &PolyMesh) -> bool {
 /// `box(4, 4, 4) | cut(box(2, 2, 2))` leaves: inward-facing (negative signed volume) and
 /// enclosed by the other shells (their winding number at one of its vertices is about 1).
 /// They belong to the body around them, so lint does not count them as floating shells.
+/// `FLOATING_SHELL` detail: every shell except the largest (by bounding-box diagonal), largest
+/// first, as centre, size and triangle count, at most 8 listed. Inward-facing shells (voids) are
+/// left out, as lint does not count sealed cavities as bodies.
+pub(crate) fn describe_shells(mesh: &PolyMesh) -> String {
+    let mut shells: Vec<(Aabb, usize)> = connected_face_groups(mesh)
+        .iter()
+        .filter_map(|faces| {
+            let mut bb = Aabb::empty();
+            let mut tris = 0;
+            let mut vol6 = 0.0;
+            let p = mesh.verts[*mesh.faces[*faces.first()?].verts.first()?];
+            for &fi in faces {
+                let fv = &mesh.faces[fi].verts;
+                fv.iter().for_each(|&v| bb.include(mesh.verts[v]));
+                tris += fv.len().saturating_sub(2);
+                for [a, b, c] in mesh.triangulate_face(fi) {
+                    let (a, b, c) = (mesh.verts[a] - p, mesh.verts[b] - p, mesh.verts[c] - p);
+                    vol6 += a.dot(b.cross(c));
+                }
+            }
+            (vol6 >= 0.0).then_some((bb, tris))
+        })
+        .collect();
+    shells.sort_by(|a, b| b.0.size().len().total_cmp(&a.0.size().len()));
+    let rest = shells.get(1..).unwrap_or_default();
+    const SHOWN: usize = 8;
+    let mut items: Vec<String> = rest
+        .iter()
+        .take(SHOWN)
+        .map(|(bb, tris)| {
+            let (c, sz) = (bb.center(), bb.size());
+            format!(
+                "c=({:.4},{:.4},{:.4}) size=({:.4},{:.4},{:.4}) tris={tris}",
+                c.x, c.y, c.z, sz.x, sz.y, sz.z
+            )
+        })
+        .collect();
+    if rest.len() > SHOWN {
+        items.push(format!("+{} more", rest.len() - SHOWN));
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    format!("; besides the largest: {}", items.join("; "))
+}
+
 pub(crate) fn count_sealed_cavities(mesh: &PolyMesh) -> usize {
     let groups = connected_face_groups(mesh);
     if groups.len() < 2 {

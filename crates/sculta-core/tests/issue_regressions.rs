@@ -1358,3 +1358,18 @@ fn issue_474_unsupported_scene_exports_name_the_supported_route() {
         assert!(!bytes.is_empty(), "{ext}");
     }
 }
+
+#[test]
+fn catmull_rom_path_passes_through_every_point_and_keeps_ends() {
+    use sculta_core::primitives::catmull_rom_path;
+    let pts = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 0.0), Vec3::new(3.0, 2.0, 1.0)];
+    let out = catmull_rom_path(&pts, 4, false);
+    assert_eq!(out.len(), 3 * 5 + 1);
+    for (i, p) in pts.iter().enumerate() {
+        assert!((out[i * 5] - *p).len() < 1e-12, "point {i}");
+    }
+    assert!(out.iter().all(|p| p.is_finite()));
+    let closed = catmull_rom_path(&pts, 3, true);
+    assert_eq!(closed.len(), 4 * 4);
+    assert_eq!(catmull_rom_path(&pts, 0, false).len(), 4);
+}

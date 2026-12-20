@@ -496,6 +496,9 @@ fn grammar_and_parser_agree_on_comments_strings_and_comprehensions() {
         "p = box(1,1,1) | mat(\"a\\b\nc\")",
         "pairs = [(7,2)] + [(4,3)]\na = [i // j for (i,j,) in pairs]",
         "p = icosphere(1) | mat(\"tile_\" + 1)",
+        "n = len([i + j for i in range(3) for (j, k) in [(i, 0)]])\nxs = [1, 2]\na = xs[-1] + [[3]][0][0]",
+        "xs = [1, 2, 3, 4]\na = len(xs[1:3]) + len(xs[:-1]) + len(xs[::2]) + len(xs[ 1 : : -1 ])",
+        "p = extrude2d([(-1, -1)] + arc(0, 0, 1, -90, 90, segs=8) + [(-1, 1)], 0, 1)",
     ] {
         eval_script(&mut Scene::new(), Dialect::Pipe, script)
             .unwrap_or_else(|err| panic!("{script:?}: {err}"));

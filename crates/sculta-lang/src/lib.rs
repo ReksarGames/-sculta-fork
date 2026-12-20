@@ -11,9 +11,75 @@ mod pipe_expr;
 pub mod pipeline;
 
 use sculta_core::{Observation, Scene, SceneError};
+use std::cell::RefCell;
 use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+
+/// One `--budget` row: a top-level assignment that produced a mesh (or a list of meshes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetEntry {
+    pub line: usize,
+    pub name: String,
+    /// Triangles of the assigned mesh (fan count `sum(face_verts - 2)`); a list sums its meshes.
+    pub tris: usize,
+}
+
+/// One `--budget` boolean row: a `cut`/`add`/`union`/`intersect` (or list union) and its
+/// triangles before and after, so a blown-up budget points at the boolean that caused it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoolBudgetEntry {
+    pub line: usize,
+    pub op: String,
+    /// Assignment being evaluated (`result` outside one).
+    pub target: String,
+    /// Triangles of the mesh the op is applied to.
+    pub input: usize,
+    /// Triangles of all tool meshes, counting every `at=[...]` placement.
+    pub tools: usize,
+    pub result: usize,
+}
+
+/// Everything `with_budget` recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Budget {
+    pub assignments: Vec<BudgetEntry>,
+    pub booleans: Vec<BoolBudgetEntry>,
+}
+
+thread_local! {
+    // `None` when not recording, so the evaluator pays one TLS read per assignment.
+    static BUDGET: RefCell<Option<Budget>> = const { RefCell::new(None) };
+}
+
+/// Run `f` (an eval) while recording the triangle count of every Pipe-dialect assignment,
+/// named parts and `_`-prefixed locals alike, and of every boolean, in statement order.
+pub fn with_budget<T>(f: impl FnOnce() -> T) -> (T, Budget) {
+    let prev = BUDGET.with(|b| b.replace(Some(Budget::default())));
+    let out = f();
+    let rows = BUDGET.with(|b| b.replace(prev)).unwrap_or_default();
+    (out, rows)
+}
+
+pub(crate) fn budget_recording() -> bool {
+    BUDGET.with(|b| b.borrow().is_some())
+}
+
+pub(crate) fn budget_push(line: usize, name: &str, tris: usize) {
+    BUDGET.with(|b| {
+        if let Some(rows) = b.borrow_mut().as_mut() {
+            rows.assignments.push(BudgetEntry { line, name: name.to_string(), tris });
+        }
+    });
+}
+
+pub(crate) fn budget_push_bool(entry: BoolBudgetEntry) {
+    BUDGET.with(|b| {
+        if let Some(rows) = b.borrow_mut().as_mut() {
+            rows.booleans.push(entry);
+        }
+    });
+}
 
 /// Typed error returned by `eval_script_typed`, eliminating string-sniffing at CLI/server boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,37 +237,59 @@ pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/sculta_pipe.gbnf
 /// Keeps core MCP tool schemas strictly under 800 tokens; advanced topics load on demand via `spec_topic`.
 pub const SPEC_PIPE: &str = r#"Sculta-Pipe (Z-up, watertight, default m; scalars persist):
 # starts a comment. // is floor division.
-name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)], [e for i in xs], [e for (x,z) in pairs] (a mesh list pipes as its union; [..]+[..]; add/cut/union([..])); len(list or string), sum(numbers); math +-*/ // % sqrt sin cos tan asin acos atan atan2 abs pi; + joins strings and numbers ("tile_"+i); last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
+name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)], [e for i in xs], [e for (x,z) in pairs], nested [e for i in range(3) for j in range(i)], range(a,b,step); xs[i], p[-1] index lists/tuples; arc(cx,cy,r,a0,a1,segs=16,z=) -> (x,y[,z]) pts, deg, ends incl. (a mesh list pipes as its union; [..]+[..]; add/cut/union([..])); len(list or string), sum(numbers); math +-*/ // % sqrt sin cos tan asin acos atan atan2 abs pi; deg = pi/180 (sin(30*deg)), deg(x)/rad(x) convert; a if cond else b (only the chosen branch runs, so macros may recurse), == != < <= > >= (chains 0<x<1; == on strings), and or not (short-circuit); + joins strings and numbers ("tile_"+i); last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
 Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)):
-box(sx,sy,sz) cyl(r,h,segs=32,axis=z) [6:k*60deg] cone(r0,r1,h,segs=32) sphere(r,segs=32,rings=) icosphere(r,subdiv=1) torus(R,r,segs=32,rings=) pipe(ro,ri,h)
-revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...],t=0) sheet([[(x,y,z),...],...],t=0.02,closed=false) gear(z,m=,h=,bore=)
-arc_tube(center=,rx=,rz=,start=-90,end=90,r=) tube([(x,y,z),...],r=) thread(r0,r1,pitch,turns) text3d("T",height=,depth=)
+box(sx,sy,sz) cyl(r,h,segs=32,axis=z) [6:k*60deg] cone(r0,r1,h,segs=32) sphere(r,segs=32,rings=) icosphere(r,subdiv=1) torus(R,r,segs=32,rings=) pipe(ro,ri,h,segs=32)
+revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=,plane="xy"|"xz"|"yz") [xz: points (x,z), extruded y0..y1; yz: points (y,z), along x] loft([(z,[(x,y),...]),...],t=0) sheet([[(x,y,z),...],...],t=0.02,closed=false) gear(z,m=,h=,bore=)
+arc_tube(center=,rx=,rz=,start=-90,end=90,r=,segs=16,rings=12) tube([(x,y,z),...],r=,segs=12,smooth=N) [segs=around, N spline pts/segment] thread(r0,r1,pitch,turns,segs=28) text3d("T",height=,depth=)
+cyl/pipe/cone are centred on their height — use z0= to stand them on Z
 Ops (| or op(m,...); add/cut take at=):
-add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=z) shell(t,open_top=true) subsurf(levels=1,crease=false)
+add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z,union=true) [keeps original + world-plane copy; union=false: copy only] array(n,step) radial(n,r=,axis=z) shell(t,open_top=true) subsurf(levels=1,crease=false)
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(a,b)|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
-move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
-mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst,decal_anchor)"#;
+  weighted bevel([(edges,w),(edges,w),...],segs=) one width per edge group, one pass; tight corners clamp alone (any bevel)
+  nudge(region,(dx,dy,dz),falloff=0,curve="smooth"|"linear",r=) move a region's vertices; falloff = soft (proportional) edit radius; region = box((..),(..)) (verts inside) | facing/"mat:NAME" (verts of those faces) | point (x,y,z) within r
+  join(b|[b,..],weld=0) glue parts into one mesh without a boolean (keeps materials, UVs, COLOR_0; overlap allowed, volume counts it twice); weld=tol merges touching verts and drops matching contact faces
+  regions: box((x0,y0,z0),(x1,y1,z1)) facing((x,y,z),deg=5 [flat faces; 30 also takes rounded bevel strips]) "mat:NAME"; [a,b] = a AND b (edges: box = both ends inside; facing/mat = edges of those faces); mat("New",faces="mat:Old") remaps
+move(x,y,z) rot(rx,ry,rz,about=) scale(sx,sy,sz,about=) [about=(x,y,z)|"center"|"base" of this mesh; default origin] align(x|y|z,min|center|max,val) on(base) align_z0(z) conform(target,offset=0,dir=,max_edge=) [shrinkwrap: lay a flat-built plate/hex cells onto target keeping thickness; dir= projects along it, else nearest surface; max_edge= cuts the part so it can bend]
+mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false,texture="a.png",embed=true) [PNG/JPEG embedded as baseColorTexture; color defaults to white; embed=false references the file by uri relative to the written .glb; relative paths (texture=, load()) resolve next to the script file; booleans keep UVs and COLOR_0; textured faces left without UVs get uvbox() + a warning] color(r,g,b[,a]) smooth(angle=35) flat() group(path) parent(part) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] axes("y_up") [first line: coords as glTF/Godot, +Y up, front +Z; views, refimage, export, load follow; op axis names stay literal: cyl(axis=y), align(y,min,0), pivot base = min Y] clearance(a,b) section(part,z) features(part)
+UV (fast, any faces= region): uvbox(scale=1,offset=,faces=) [cube projection by face normal] uvplanar(axis=z|-y|..,scale=1,offset=(0,0),faces=) uvrect(u0,v0,u1,v1,faces=,axis=) [fit selection into atlas cell; image space, top-left origin, face top -> v0]; uv = coord*scale (model units); TANGENT auto
+  slices: xs[1:3] xs[:-1] xs[4:] xs[::2] xs[::-1] (Python: bounds clamp, negative step reverses)
+  mat("Name") with only a name (+faces=) reuses the latest mat("Name", ...) defined with arguments (script, part, scene); none -> default grey + warning
+  uvrect: faces= defaults to all; without axis= each normal group (as uvbox picks per face) fills the cell, so box sides / both plate faces map the whole cell; axis= = one projection
+Godot: collider(part|"Part","convex"|"box"|"trimesh",only=true,faces=) adds node part_col-convcolonly|-colonly (same group+pivot; only=false renames part to part-col|-convcol); rename(old,new); occluder(part|mesh|[meshes],name=) bake-only geometry: casts AO in bake_ao/bake_ao_tex, never exported, rendered or refined (a part moves out of the scene; del(name) removes it); load(path,parts=true[,frames=true]) keeps node names, groups, origins as pivots, materials
+Reference: refimage("sheet.png",view=left|right|front|back|top|bottom,crop=(x,y,w,h) px,size=(w_m,h_m) [one may be 0] | scale=px_per_m,center=(x,y,z),opacity=0.5,behind=true,rot=0 [deg CCW in view],flip=false) viewport-only traced image plane facing that ortho view (default centre: model bbox centre on that view's side); one per view; drawn by `sculta render`, never exported/baked/linted; --no-ref hides
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor,bake_ao,bake_wear,bake_ao_tex,bake_normal) remesh(remesh,bisect,load) scene(group,parent,inst,decal_anchor) organic(blob,noise,vcolor by=)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
         "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),
-        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts])"),
+        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0|max_edge=) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts], max_edge=0|subdivs=)"),
         "bezier" => Some("bezier([(x,y,z),...], segs=24)"),
         "nurbs" | "bspline" => Some("nurbs([(x,y,z),...], degree=3, segs=32, weights=)"),
-        "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)"),
+        "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false, up=(x,y,z), frame=\"rmf\"|\"up\", roll=0)"),
+        "conform" | "shrinkwrap" => Some("conform(target, offset=0, dir=(x,y,z), max_edge=0)"),
         "unwrap" | "uv" => Some("unwrap(angle=45, margin=0.01)"),
+        "uvbox" => Some("uvbox(scale=1.0, offset=(0,0), faces=)"),
+        "uvplanar" => Some("uvplanar(axis=z|x|y|-x|-y|-z, scale=1.0, offset=(0,0), faces=)"),
+        "uvrect" => Some("uvrect(u0, v0, u1, v1, faces=, axis=auto)  # image space, top-left origin"),
         "tangents" => Some("tangents(mode=\"mikk\"|\"radial\", origin=(x,y,z), axis=z)"),
         "decal_anchor" | "anchor" => Some("decal_anchor(name, size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=)"),
-        "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)"),
+        "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false, by=\"noise\"|\"cavity\"|\"near\", colors=[..], range=(lo,hi), scale=, seed=, at=, r=)"),
+        "blob" => Some("blob([(x,y,z,r) | (x,y,z,rx,ry,rz) | (x0,y0,z0,x1,y1,z1,r) | (x0,y0,z0,r0,x1,y1,z1,r1), ...], k=0.02, res=, tris=, noise=(amp,scale,seed), pits=[(x,y,z,r)], honey=[(x,y,z,r,depth,cell)], on=part, gap=0, seed=0)"),
+        "noise" => Some("noise(amp, scale=0.05, seed=0)"),
+        "bake_ao" => Some("bake_ao(samples=32, dist=0.25, strength=1, max_edge=0, tol=0.04, budget=50000)"),
+        "bake_wear" => Some("bake_wear(edge=3, cavity=0.02, samples=16, width=0.02, show=false)"),
+        "bake_ao_tex" => Some("bake_ao_tex(size=1024, margin=4, samples=32, dist=0.25, strength=1, wear=true, edge=3, cavity=0.02, wear_samples=16, width=0.02)"),
+        "bake_normal" => Some("bake_normal(from=\"High\", to=\"Low\", size=1024, margin=4, cage=0.01, uv=\"auto\"|1)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=, frames=)"),
         "load_solid" => Some("load_solid(\"path.glb\", yup=)"),
-        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=)"),
+        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=, parts=false, frames=false)"),
         "group" => Some("group(\"parent/child\") or group(\"parent/child\", [\"a\", \"b\"])"),
+        "parent" => Some("part = expr | parent(\"Body\") or parent(\"Child\", \"Body\")"),
         "inst" | "instance" => Some("inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=, group=, name=)"),
         _ => None,
     }
@@ -213,36 +301,54 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "deform" => Ok(
             "Sculta-Pipe // Deform & Solidify:\n\
              - `solidify(t, offset=-1.0, open_top=false)` — true vertex-normal offset shell (safe on concave/curved shapes)\n\
-             - `deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0)` — auto-subdivides & deforms\n\
+             - `deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0)` — cuts the mesh into slabs along axis, then deforms. `subdivs=N` = exactly N slabs (1 = no cuts, max 64), `max_edge=L` = ceil(length/L) slabs, default ~10° per slab (taper 8); the note reports tris before -> after\n\
              - `deform(\"curve\", path=[(x,y,z),...], axis=x|y|z)` — parallel-transport curve warp (accepts `bezier()`/`nurbs()`)\n\
-             - `deform(\"lattice\", corners=[8 Vec3 points in (x,y,z) bit order: 000,100,010,110,001,101,011,111])` — trilinear 3D FFD cage"
+             - `deform(\"lattice\", corners=[8 Vec3 points in (x,y,z) bit order: 000,100,010,110,001,101,011,111])` — trilinear 3D FFD cage; moves vertices only (tris unchanged; the note warns when long edges bow off a non-affine cage), `max_edge=L` (or `subdivs=N` = longest side / N) first splits edges longer than L"
         ),
         "curves" => Ok(
             "Sculta-Pipe // Curves & Sketch Holes:\n\
              - `bezier([(x,y,z),...], segs=24)` -> returns 3D path list for `tube()`, `sweep()`, `deform(\"curve\")`\n\
              - `nurbs([(x,y,z),...], degree=3, segs=32, weights=)` -> clamped Cox-de Boor NURBS 3D path\n\
              - `extrude2d(outer, z0, z1, holes=[[(x,y),...], ...])` -> watertight extrusion with inner holes (no booleans)\n\
-             - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep"
+             - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep; frames are rotation-minimizing (no flips). `up=(x,y,z)`: profile +y starts toward up; `frame=\"up\"` keeps it toward up on every segment (a flat strip stays level on a 3D path); `roll=deg` turns the profile about the path"
         ),
         "uv" | "normals" => Ok(
             "Sculta-Pipe // Smooth Normals, Tangents & LSCM UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB\n\
              - Bare `smooth(50)` or bare `flat()` (no part) changes the default for every part that never calls `smooth()`/`flat()`\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2 (auto-emits MikkTSpace glTF `TANGENT`)\n\
+             - `uvbox(scale=1, offset=(0,0), faces=)` — Blender-style cube projection by face normal, unmirrored on every side, linear time (50k faces in milliseconds); `uv = coord*scale + offset`\n\
+             - `uvplanar(axis=z, scale=1, offset=(0,0), faces=)` — one planar projection (`x|y|z|-x|-y|-z`, seen from that side)\n\
+             - `uvrect(u0,v0,u1,v1, faces=, axis=)` — fit the selection's planar projection into one atlas cell (image coords, top-left origin; the selection's top edge goes to `v0`); use with `mat(..., texture=\"atlas.png\")` for labels/stickers\n\
              - `tangents(mode=\"mikk\"|\"radial\", origin=, axis=)` — emit glTF `TANGENT` (`VEC4`); `\"radial\"` infers revolution axis for spun-metal anisotropy\n\
              - `vcolor(color=, low=, high=, axis=z, sun=, shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)` — bake per-corner vertex colors (gradients, directional/toon ramps, base/underside AO) exported as glTF 2.0 `COLOR_0`\n\
+             - Bare `bake_ao(samples=32, dist=0.25, strength=1)` — ray-traced AO over ALL parts (parts occlude each other, instances occlude), multiplied into `COLOR_0.rgb` (linear); deterministic. AO is per vertex: `max_edge=0.05` first splits edges longer than that where AO varies > `tol` (0 = all long edges), `budget` caps the added triangles (stops early once AO error < `tol` everywhere); the note lists triangles per part and whether it converged; stops dark wedges on big faces. Neighbour context for the bake: `occluder(mesh)` (not refined, not exported)\n\
+             - Bare `bake_wear(edge=3, cavity=0.02, samples=16, width=0.02)` — edge-wear mask in `COLOR_0.a`: 0.5 flat, ->1 convex edges, ->0 concave edges and part-contact cavities within `cavity` m; faces wider than `width` fade to 0.5. `show=true` (preview only) writes it to RGB instead. Godot reads it as `COLOR.a` in a shader\n\
+             - Bare `bake_ao_tex(size=1024, margin=4, samples=32, dist=0.25, strength=1, wear=true, edge=3, cavity=0.02, wear_samples=16, width=0.02)` — texture bake for big props: auto lightmap-style `uv2` (`TEXCOORD_1`; box charts, shelf-packed, one atlas for all parts) + per-texel AO as glTF `occlusionTexture` (`texCoord: 1`, embedded PNG, on every material); scene `.glb` export also writes `<stem>_ao.png` and `<stem>_wear.png` (wear mask, same uv2, 0.5 flat / 1 convex edge within `width` / 0 crease or cavity). Call last (after `bake_ao`); writes TEXCOORD_0 too (glTF needs it); `inst()` copies occlude but are not baked\n\
+             - `bake_normal(from=\"High\", to=\"Low\", size=1024, margin=4, cage=0.01, uv=\"auto\")` — tangent-space normal map of a detailed high part (rivets, seams, grooves) onto a medium-poly low part, like Blender \"Selected to Active\": rays start `cage` m above the low surface and look `2*cage` down; glTF `normalTexture` (OpenGL +Y, embedded PNG, `TEXCOORD_0` + exported `TANGENT`) on every low material, scene `.glb` export also writes `<stem>_normal.png`. `uv=\"auto\"` writes a generated box-chart atlas as UV1 (replaces tiled UVs); `uv=1` keeps the part's own 0..1 UV1 (`unwrap()` first). `from`/`to` take a name or a list; the high parts leave the scene (bake-only, never exported). Model the high as low + detail parts (`add`/`cut`) within `cage` of the low; detail needs sloped sides (bevels, V-grooves: vertical walls bake flat) and a low `smooth()` angle on the high (smoothing averages bevels away)\n\
+             - Both bake the parts as they are at that line: call them last, after all geometry and `vcolor` (a later `vcolor` overwrites). Per-vertex: big faces need vertices (bevels/segments) to show detail\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
+        ),
+        "organic" => Ok(
+            "Sculta-Pipe // Organic growth (biomass, flesh, tumours, roots):\n\
+             - `blob([...], k=0.02, res=, tris=)` — smooth union of SDF items, world coords: `(x,y,z,r)` sphere, `(x,y,z,rx,ry,rz)` ellipsoid, `(x0,y0,z0,x1,y1,z1,r)` capsule, `(x0,y0,z0,r0,x1,y1,z1,r1)` tapered thorn; `k` = blend radius; `res` = voxel (0 = longest side/48); `tris` = QEM target. Watertight, smooth-shaded (on= may split it into closed shells)\n\
+             - `noise=(amp,scale,seed)` lumps the field (amp m, feature size `scale` m); `pits=[(x,y,z,r)]` carves soft dimples; `honey=[(x,y,z,r,depth,cell)]` = honeycomb patch of `cell`-sized pits inside radius r\n\
+             - `on=Body, gap=0` — growth hugs Body: material inside it is cut, so lumps wrap its surface (gap<0 sinks them in slightly). Place item centres on the body surface\n\
+             - `| noise(amp, scale=0.05, seed=0)` — displace any mesh's vertices along normals (needs dense verts)\n\
+             - `| vcolor(by=\"noise\"|\"cavity\"|\"near\", colors=[a,b,..], range=(lo,hi))` — colour inside one material: 2+ colours = gradient over the mask, 1 colour = painted over existing with mask weight. noise: `scale=, seed=`; cavity: pits/creases -> 1; near: `at=(x,y,z), r=`. Layer several calls (maroon noise, then ochre near patch, then dark cavity)\n\
+             - Thin thorn tips blunt below ~0.7 voxel: lower `res` or `| add(cone(...))` a sharp tip. Check close-up: `sculta render --part Name --view 35,25 --zoom 2 --out f.png`"
         ),
         "remesh" => Ok(
             "Sculta-Pipe // Remesh, Bisect & Import:\n\
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — plane cut with a planar cap unless an existing opening survives\n\
-             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in sculta-server)\n\
+             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in sculta-server); `load(\"x.glb\", parts=true)` = `load_scene`: one part per node with its name, group path, node origin as pivot and materials\n\
              - `features(part)` — compile & cache compact CAD facts (planes, bores/bosses, symmetry, wall thickness)"
         ),
         "scene" => Ok(
             "Sculta-Pipe // Multi-Object Scene Graph, Hierarchy & Instancing:\n\
              - `part = expr | group(\"pavilion/drum\")` or `group(\"pavilion/drum\", [\"a\", \"b\"])` — build nested glTF parents. Both forms accept pivot=\"origin\" (default), \"base\", \"center\" or (x,y,z) in world units. Bounds include all descendants.\n\
+             - `glass = ... | parent(\"Canister\")` or `parent(\"Glass\", \"Canister\")` — mesh parent: the child's glTF node goes under the parent part's mesh node, placed relative to the parent's pivot. Regrouping the parent moves its children with it; `group(\"Canister\", [...])` on a part's own path also reuses its node.\n\
              - `inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=..., group=\"pavilion/grille\", name=\"bar\")` — spawn lightweight instances sharing 1 `Arc<PolyMesh>` prototype (O(1) RAM, 1-line observe summary, shared glTF mesh).\n\
              - `part | decal_anchor(\"label\", size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=\"foil_sticker\")` — attach an OBB decal projection frame (auto-transforms with part & exports in glTF `extras` / `asset.extras.sculta_decals`).\n\
              - For three instances, use `scale=[(sx,sy,sz)]` for a shared scale or `scale=[(s,s,s), ...]` for individual sizes. A flat triple of unequal numbers is ambiguous.\n\
@@ -251,7 +357,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Pass `scene: true` to MCP `export` (or `--scene` in `sculta eval` / `sculta render` / `sculta draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, organic)")),
     }
 }
 
@@ -340,6 +446,41 @@ mod tests {
             let zip = s.export_mesh_bytes(&mesh, "3mf").unwrap();
             assert!(String::from_utf8_lossy(&zip).contains("<model unit=\"millimeter\""));
         }
+    }
+
+    #[test]
+    fn refimage_is_viewport_only_and_in_model_units() {
+        const PNG: &[u8] = & [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 2, 0, 0, 0, 240, 202, 234, 52, 0, 0, 0, 16, 73, 68, 65, 84, 120, 218, 99, 56, 97, 100, 4, 71, 12, 200, 28, 0, 126, 170, 9, 97, 36, 64, 19, 175, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+        let script = "units(\"mm\")\nb = box(100, 100, 100)\n";
+        let mut plain = Scene::new();
+        eval_script(&mut plain, Dialect::Pipe, script).unwrap();
+        let mut s = Scene::new();
+        s.assets.insert("ref.png".into(), PNG.to_vec());
+        let src = format!("{script}refimage(\"ref.png\", view=\"left\", crop=(0,0,4,2), size=(0.2,0), opacity=0.4)\nrefimage(\"ref.png\", view=\"top\", scale=40, rot=90)\n");
+        eval_script(&mut s, Dialect::Pipe, &src).unwrap();
+        let refs = s.refimages();
+        assert_eq!(refs.len(), 2);
+        let left = refs.iter().find(|r| r.view == "left").unwrap();
+        // 0.2 m wide in a mm scene = 200 model units; height keeps the 4:2 aspect.
+        assert_eq!(left.size, [200.0, 100.0]);
+        let top = refs.iter().find(|r| r.view == "top").unwrap();
+        assert_eq!(top.size, [100.0, 50.0]); // 4 px / (40 px/m) = 0.1 m
+        assert_eq!(top.rot, 90.0);
+        // Same view replaces, not adds.
+        eval_script(&mut s, Dialect::Pipe, "refimage(\"ref.png\", view=\"left\", size=(0.1,0.05))").unwrap();
+        assert_eq!(s.refimages().len(), 2);
+        // Never exported: the GLB is byte-identical to the scene without reference planes.
+        assert_eq!(s.export_scene_glb_bytes(true).unwrap(), plain.export_scene_glb_bytes(true).unwrap());
+        assert_eq!(s.part_names(), plain.part_names());
+        assert!(eval_script(&mut s, Dialect::Pipe, "refimage(\"ref.png\", view=\"iso\", size=(1,1))").is_err());
+        assert!(eval_script(&mut s, Dialect::Pipe, "refimage(\"ref.png\", view=\"left\")").is_err());
+        // The look renderer draws the scene with its planes, deterministically.
+        let mut o = sculta_core::render::look::RenderOptions::default();
+        o.set("size", "64").unwrap();
+        let a = s.look(&o).unwrap();
+        assert_eq!(a.rgba, s.look(&o).unwrap().rgba);
+        o.set("no_ref", "").unwrap();
+        assert_ne!(a.rgba, s.look(&o).unwrap().rgba);
     }
 
     #[test]
@@ -507,7 +648,7 @@ mod tests {
 
         let e_load = eval_script(&mut s, Dialect::Pipe, "a = load()").unwrap_err();
         assert!(
-            e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=))"),
+            e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=, parts=false, frames=false))"),
             "{e_load}"
         );
     }

@@ -159,6 +159,65 @@ pub(crate) fn unpack_comp_item(
     }
 }
 
+/// `xs[i]` on a list or tuple; negative `i` counts from the end as in Python.
+pub(crate) fn index_val(v: Val, idx: Val, ctx: &str) -> Result<Val, String> {
+    let i = idx.as_num(ctx)?;
+    if !i.is_finite() || i.fract() != 0.0 {
+        return Err(format!("{ctx}: index must be a whole number (got {i})"));
+    }
+    match v {
+        Val::List(mut items) => {
+            let n = items.len() as f64;
+            let k = if i < 0.0 { i + n } else { i };
+            if k < 0.0 || k >= n {
+                return Err(format!("{ctx}: index {i} out of range for list of length {n}"));
+            }
+            Ok(items.swap_remove(k as usize))
+        }
+        Val::Num(n) => Err(format!("{ctx}: number '{n}' is not indexable (only lists and tuples are)")),
+        Val::Bool(b) => Err(format!("{ctx}: bool '{b}' is not indexable (only lists and tuples are)")),
+        Val::Str(s) | Val::BareAxis(s) => Err(format!("{ctx}: string \"{s}\" is not indexable (only lists and tuples are)")),
+        Val::Mesh(_) => Err(format!("{ctx}: a mesh is not indexable (only lists and tuples are)")),
+    }
+}
+
+/// Python slice `v[start:stop:step]` of a list: negative indices count from the end, out-of-range
+/// bounds clamp, a negative step walks backwards.
+pub(crate) fn slice_val(v: Val, parts: [Option<Val>; 3], ctx: &str) -> Result<Val, String> {
+    let items = match v {
+        Val::List(items) => items,
+        other => return index_val(other, Val::Num(0.0), ctx), // always the "not indexable" error
+    };
+    let mut ix = [None; 3];
+    for (slot, p) in ix.iter_mut().zip(parts) {
+        if let Some(p) = p {
+            let i = p.as_num(ctx)?;
+            if !i.is_finite() || i.fract() != 0.0 {
+                return Err(format!("{ctx}: slice bounds must be whole numbers (got {i})"));
+            }
+            *slot = Some(i as i64);
+        }
+    }
+    let n = items.len() as i64;
+    let step = ix[2].unwrap_or(1);
+    if step == 0 {
+        return Err(format!("{ctx}: slice step cannot be zero"));
+    }
+    let bound = |i: Option<i64>, def: i64| {
+        i.map_or(def, |i| {
+            let i = if i < 0 { i + n } else { i };
+            if step > 0 { i.clamp(0, n) } else { i.clamp(-1, n - 1) }
+        })
+    };
+    let (mut i, stop) = if step > 0 { (bound(ix[0], 0), bound(ix[1], n)) } else { (bound(ix[0], n - 1), bound(ix[1], -1)) };
+    let mut out = Vec::new();
+    while (step > 0 && i < stop) || (step < 0 && i > stop) {
+        out.push(items[i as usize].clone());
+        i += step;
+    }
+    Ok(Val::List(out))
+}
+
 /// Concatenates two lists (`[..] + [..]`), enforcing `max_len`.
 pub(crate) fn concat_lists(
     mut lhs: Vec<Val>,

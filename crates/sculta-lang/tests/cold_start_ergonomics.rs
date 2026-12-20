@@ -245,10 +245,10 @@ fn statement_level_for_gives_actionable_comprehension_error() {
     let s_var = run("for = box(1, 1, 1)\nres = for | move(1, 0, 0)").expect("valid test scene");
     assert!((s_var.get_part("res").expect("res part").aabb().min.x - 0.5).abs() < 1e-6);
 
-    // Colons outside statement-level `for` headers still fail tokenization cleanly.
+    // Colons outside slices and statement-level `for` headers still fail cleanly.
     assert!(err("def f() = 1:2").contains("unexpected character ':'"));
-    assert!(err("xs = [1:2 for x in []]").contains("unexpected character ':'"));
-    assert!(err("for x in [1:2]:\n    a = box(1, 1, 1)").contains("unexpected character ':'"));
+    assert!(err("xs = [1:2 for x in [0]]").contains("':'"));
+    assert!(err("for x in [1:2]:\n    a = box(1, 1, 1)").contains("line 1"));
 }
 
 #[test]

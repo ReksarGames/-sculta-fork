@@ -26,11 +26,13 @@ Every expression in `Sculta-Pipe` can use these, inside `at=[...]` comprehension
 | --- | --- | --- |
 | `a // b` | Floor division has the same precedence as `*`, `/` and `%`. For example, `-7 // 2` gives `-4`. Start comments with `#`. | Zero divisor or non-finite result |
 | `a % b` | Floored remainder, as in Python: the result has the sign of `b`, so `-1 % 3` is `2`. Binds like `*` and `/`. | `b` is `0` |
+| `deg` | Bare `deg` is `pi/180`: `sin(30*deg)`. `deg(x)` still turns radians into degrees; a variable named `deg` wins. | - |
 | `floor(x)`, `ceil(x)` | Largest whole number not above `x`, smallest not below it. | - |
 | `round(x)` | Nearest whole number; halves go away from zero (`round(2.5)` is `3`, `round(-2.5)` is `-3`). | - |
 | `min(a, b, ...)`, `max(a, b, ...)` | Smallest or largest of two or more numbers. Bare `min` and `max` are still selector keywords, as in `align(z, min)`. | Fewer than two numbers |
 | `clamp(x, lo, hi)` | `x` held inside `[lo, hi]`. | `lo > hi` |
 | `"tile_" + i` | When either operand is a string, join strings and numbers from left to right. Use parentheses for arithmetic, as in `"tile_" + (i + 1)`. | Invalid operand or more than 16 MiB of combined join results in one evaluation |
+| `xs[i]`, `xs[a:b:step]` | Index (negative counts from the end) or Python slice of a list: any part may be left out, bounds clamp, a negative step walks backwards (`xs[::-1]`). | Index out of range, a fractional bound, step `0` |
 | `len(xs)` | Count the top-level items in a list or the Unicode scalar values in a string. | The input is neither a list nor a string |
 | `sum(xs)` | Add the numbers in a list from left to right. An empty list gives zero. | The input is not a numeric list or the total is non-finite |
 | `pow(base, exp)` | `base` raised to `exp`. | A result that is not finite, such as `pow(-8, 1/3)` |
@@ -68,7 +70,7 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 | `gear` | `gear(teeth, module=1.0, h=1.0, pressure_angle=20, bore=0)` | Involute spur gear with tooth 0 on `+X`. Use center distance `m*(z1+z2)/2` and rotate the second gear by `180/z2` degrees for even `z2` or zero for odd `z2`. The 32-sided bore rotates with the gear. For a flush fit, rotate `cyl(bore, h)` by the same angle. Offsets of a whole facet (11.25°) also align. Otherwise use a smaller shaft to avoid `PART_INTERSECTION`. |
 | `loft` | `loft([(z, [(x, y), ...]), ...])` | Equal-size profiles connect their original corners directly. With different vertex counts, `segs` (default 24, range 8–128) sets the ring size. Shorter profiles gain points along edges, longer ones are resampled by perimeter and may lose corners. Use `exact=true` to reject mismatched counts. |
 | `thread` | `thread(r0, r1, pitch, turns)` | Helical screw thread solid (`r0`/`r_minor`, `r1`/`r_major`). |
-| `sweep` | `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` | Parallel-transport 3D rail sweep with optional taper and twist. |
+| `sweep` | `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false, up=, frame="rmf", roll=0)` | Parallel-transport (rotation-minimizing) 3D rail sweep with optional taper and twist. `up=(x,y,z)` points profile +y toward `up`; `frame="up"` keeps it there on every segment; `roll=` turns the profile (degrees). |
 | `text3d` | `text3d("TEXT", height=0.5, depth=0.1)` | Watertight 3D extruded vector text (`size=` alias supported). |
 
 ## Core `Sculta-Pipe` operators and queries
@@ -76,12 +78,12 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 | Category | Operators |
 | --- | --- |
 | Booleans | `add(b, at=)`, `cut(b, at=)`, `intersect(b)` (`at` accepts `(x,y,z)` or `[(x,y,z), ...]`) |
-| Patterns and symmetry | `mirror(x\|y\|z)`, `array(n, step)` / `pattern_linear(n, step)`, `radial(n, r=, axis=z)` / `pattern_radial(n, r=, axis=z)` |
-| Topology modifiers | `shell(t, open_top=true)`, `subsurf(levels=1, crease=false)`, `bevel(edges, w, segs=1)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` |
-| Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)` |
-| Materials | `mat(name, color=(r, g, b[, a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r, g, b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)`, `color(r, g, b[, a], alpha=)` (display sRGB converted to linear RGB in glTF `.glb` export) |
+| Patterns and symmetry | `mirror(x\|y\|z)` (a bare `x`/`y`/`z` in `axis=`, `mirror`, `align`, `deform` is the axis even if a variable has that name), `array(n, step)` / `pattern_linear(n, step)`, `radial(n, r=, axis=z)` / `pattern_radial(n, r=, axis=z)` |
+| Topology modifiers | `shell(t, open_top=true)`, `subsurf(levels=1, crease=false)`, `bevel(edges, w, segs=1)`, weighted `bevel([(edges, w), ...], segs=1)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)`, `nudge(region, (dx,dy,dz), falloff=0, curve="smooth"\|"linear", r=)`, `join(b\|[b,c], weld=0)` (glue without a boolean) |
+| Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)`, `conform(target, offset=0, dir=(x,y,z), max_edge=0)` (shrinkwrap a flat-built plate or hex cells onto `target`'s surface, keeping thickness) |
+| Materials | `mat(name, color=(r, g, b[, a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r, g, b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)`, `color(r, g, b[, a], alpha=)` (display sRGB converted to linear RGB in glTF `.glb` export); `mat(name)` alone reuses the latest material defined with arguments under that name (default grey and a warning if none); `uvrect(u0, v0, u1, v1, faces=, axis=)` defaults to all faces and fits each normal group (as `uvbox` picks per face) into the atlas cell; `axis=` projects the whole selection along one axis |
 | Export pivots & smoothing | `pivot("origin"\|"center"\|"base")` and `smooth(50)` / `flat()` as bare statements set scene export defaults (parts are auto-smoothed at 35 degrees otherwise); `part \| pivot("base")` or `part \| pivot((x, y, z))` sets one part's glTF node origin |
-| Queries, state, and units | `clearance(a, b)`, `section(part, z)`, `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
+| Queries, state, and units | `clearance(a, b)`, `section(part, z)`, `units("m\|cm\|mm\|um\|in\|ft")`, `axes("y_up\|z_up")` (script coordinates Y-up as glTF/Godot: views, refimage, GLB export/load follow; op axis names stay literal), `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
 
 > **`on(base, gap=0)` is a Z-only, absolute placement.** It sets the part's lowest point to `base`'s highest point plus `gap`, and leaves the part's own X/Y untouched — it does **not** centre the part on `base`. Chain `| move(x, y, 0)` afterwards to offset or centre it. Because the placement is absolute, a part authored at `z=100` and one authored at `z=-100` land in the same place.
 
@@ -133,9 +135,9 @@ Query via `sculta spec --topic <name>`, `npx sculta-3d spec --topic <name>`, `GE
 
 | Topic | Aliases | Exposed operators / behavior |
 | --- | --- | --- |
-| `deform` | `deform` | `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"\|"twist"\|"taper", axis=, angle=, factor=, subdivs=)`, `deform("curve", path=, axis=)`, `deform("lattice", corners=[8 Vec3 points in (x,y,z) bit order])` |
-| `curves` | `curves` | `bezier([(x,y,z), ...], segs=24)`, `nurbs([(x,y,z), ...], degree=3, segs=32, weights=)`, `extrude2d(outer, z0, z1, holes=...)`, `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` |
-| `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
+| `deform` | `deform` | `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"\|"twist"\|"taper", axis=, angle=, factor=, subdivs=)`, `deform("curve", path=, axis=)`, `deform("lattice", corners=[8 Vec3 points in (x,y,z) bit order], max_edge=0)` (vertices only; `max_edge`/`subdivs` refine first) |
+| `curves` | `curves` | `bezier([(x,y,z), ...], segs=24)`, `nurbs([(x,y,z), ...], degree=3, segs=32, weights=)`, `extrude2d(outer, z0, z1, holes=...)`, `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false, up=, frame="rmf"\|"up", roll=0)` |
+| `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)`, `bake_ao`, `bake_ao_tex(size=1024)`, `bake_normal(from=, to=, size=1024, cage=0.01, uv="auto"\|1)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
 

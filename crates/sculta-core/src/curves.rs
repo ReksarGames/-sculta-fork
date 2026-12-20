@@ -549,6 +549,25 @@ pub fn make_sweep_advanced(
     closed: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    make_sweep_oriented(profile_2d, path, scale_end, twist_deg, closed, None, false, 0.0, op_id)
+}
+
+/// [`make_sweep_advanced`] with the section's orientation: profile +y points toward `up` (projected
+/// across the path) at the start, then frames are rotation-minimizing, or re-aimed at `up` on every
+/// segment with `follow_up`. `roll_deg` turns the profile about the path (counter-clockwise looking
+/// back along it). `up = None` keeps the legacy frame.
+#[allow(clippy::too_many_arguments)]
+pub fn make_sweep_oriented(
+    profile_2d: &[(f64, f64)],
+    path: &[Vec3],
+    scale_end: f64,
+    twist_deg: f64,
+    closed: bool,
+    up: Option<Vec3>,
+    follow_up: bool,
+    roll_deg: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if profile_2d.len() < 3 {
         return Err("sweep requires >= 3 profile points".into());
     }
@@ -565,11 +584,18 @@ pub fn make_sweep_advanced(
     let n = path.len();
     let mut m = PolyMesh::new();
     let twist_rad = twist_deg.to_radians();
+    let roll_rad = roll_deg.to_radians();
     let sc_end = scale_end.clamp(0.05, 10.0);
-    let rings = crate::primitives::add_sweep_rings(&mut m, path, closed, Vec3::Z, "sweep", &|i| {
+    // The ring's +y runs along `direction x (direction x up)`, i.e. away from `up`; aim at -up.
+    let up_axis = match up {
+        Some(u) if u.len_sq() > 1e-18 => -u.normalized(),
+        Some(_) => return Err("sweep: up must be a non-zero vector".into()),
+        None => Vec3::Z,
+    };
+    let rings = crate::primitives::add_sweep_rings(&mut m, path, closed, up_axis, follow_up, "sweep", &|i| {
         let u = (i as f64) / ((n - 1).max(1) as f64);
         let sc = 1.0 + (sc_end - 1.0) * u;
-        let (st, ct) = (twist_rad * u).sin_cos();
+        let (st, ct) = (roll_rad + twist_rad * u).sin_cos();
         prof.iter().map(|&(px, py)| ((px * ct - py * st) * sc, (px * st + py * ct) * sc)).collect()
     })?;
 
@@ -590,4 +616,38 @@ pub fn make_sweep_advanced(
     }
     m.ensure_outward_winding();
     Ok(m)
+}
+
+#[cfg(test)]
+mod sweep_frame_tests {
+    use super::*;
+
+    /// Largest |z| slope of a profile's width edge (ring points 0 -> 1) over the rings: 0 = level.
+    fn worst_tilt(m: &PolyMesh, rings: usize, np: usize) -> f64 {
+        (0..rings)
+            .map(|i| {
+                let e = m.verts[i * np + 1] - m.verts[i * np];
+                e.z.abs() / e.len()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// On a steep helix rotation-minimizing frames drift; frame "up" keeps a flat strip level.
+    #[test]
+    fn frame_up_keeps_a_strip_level_on_a_helix() {
+        let prof = [(-0.1, -0.01), (0.1, -0.01), (0.1, 0.01), (-0.1, 0.01)];
+        let path: Vec<Vec3> = (0..=48)
+            .map(|i| {
+                let a = i as f64 * std::f64::consts::TAU / 24.0;
+                Vec3::new(a.cos(), a.sin(), 0.25 * a)
+            })
+            .collect();
+        let up = Some(Vec3::Z);
+        let rmf = make_sweep_oriented(&prof, &path, 1.0, 0.0, false, up, false, 0.0, 1).unwrap();
+        let lvl = make_sweep_oriented(&prof, &path, 1.0, 0.0, false, up, true, 0.0, 1).unwrap();
+        assert!(worst_tilt(&rmf, path.len(), 4) > 0.3, "{}", worst_tilt(&rmf, path.len(), 4));
+        assert!(worst_tilt(&lvl, path.len(), 4) < 0.08, "{}", worst_tilt(&lvl, path.len(), 4));
+        // The profile's +y side faces up.
+        assert!(lvl.verts[2].z > lvl.verts[1].z);
+    }
 }

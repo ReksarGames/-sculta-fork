@@ -5,9 +5,11 @@
 //!   2. `inspect` — Return scene invariants/tags or a domain topic spec without mutating state
 //!   3. `tx`      — Copy-on-write snapshot control (`checkpoint`, `rollback`, `undo`, `reset`)
 //!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via Blender bridge), or 4-view `.png`
+//!   5. `look`    — Inline image of the model (views, or reference | model | overlay with IoU)
 
 use sculta_core::invariants::DisplayVolume;
-use sculta_core::{Scene, SceneError};
+use sculta_core::render::look::{parse_view, sheet_tiles, RenderOptions, DEFAULT_SHEET};
+use sculta_core::Scene;
 use sculta_lang::{eval_script, spec_topic, Dialect, SPEC_PIPE};
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -35,10 +37,57 @@ fn check_out_paths(paths: &[String]) -> Result<(), String> {
 }
 
 struct ExportOptions<'a> {
+    focus: Option<(&'a str, f64)>,
     part: Option<&'a str>,
     is_scene: bool,
     size: usize,
     view: &'a str,
+    /// PNG renderer flags (ortho, highlight, wire, labels, grid, no_ref, no_tex).
+    look: RenderOptions,
+    sheet: Option<String>,
+}
+
+/// Renderer flags shared by `eval`/`export` PNG output (and passed through by `look`).
+const RENDER_ARGS: &[&str] = &["ortho", "highlight", "wire", "labels", "grid", "no_ref", "no_tex", "hide", "cols"];
+
+/// Schema entries for [`RENDER_ARGS`] plus `sheet`.
+fn render_arg_schema() -> serde_json::Map<String, Value> {
+    let b = |d: &str| json!({ "type": "boolean", "description": d });
+    let mut m = serde_json::Map::new();
+    m.insert("ortho".into(), b("Orthographic (default: named views ortho, 34/az,el perspective)."));
+    m.insert("highlight".into(), json!({ "type": ["string", "array"], "items": { "type": "string" }, "description": "Parts drawn normally; others greyed, hidden parts orange." }));
+    m.insert("wire".into(), b("Wireframe overlay."));
+    m.insert("labels".into(), b("Part name labels."));
+    m.insert("grid".into(), b("Ground grid."));
+    m.insert("no_ref".into(), b("Hide refimage() planes."));
+    m.insert("no_tex".into(), b("Material colours only, no textures."));
+    m.insert("hide".into(), json!({ "type": ["string", "array"], "items": { "type": "string" }, "description": "Leave these parts out of the image (inverse of part/focus)." }));
+    m.insert("cols".into(), json!({ "type": "integer", "description": "Sheet tiles / views per row, 1..8 (default up to 3)." }));
+    m.insert("sheet".into(), json!({ "type": ["string", "boolean"], "description": "Contact sheet: true = 34,front,left,right,back,top or a tile list \"34,left,front\" (also view=\"sheet\")." }));
+    m
+}
+
+/// Read the [`RENDER_ARGS`] and `sheet` arguments.
+fn render_args(args: &Value) -> Result<(RenderOptions, Option<String>), String> {
+    let mut o = RenderOptions::default();
+    for &k in RENDER_ARGS {
+        match args.get(k) {
+            None | Some(Value::Null) => {}
+            Some(v) => o.set(k, &look_arg_text(v).replace(';', ",")).map_err(|e| format!("ERR: {e}"))?,
+        }
+    }
+    let sheet = match args.get("sheet") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(DEFAULT_SHEET.to_string()),
+        Some(Value::String(t)) => {
+            for v in sheet_tiles(t) {
+                parse_view(v).map_err(|e| format!("ERR: sheet: {e}"))?;
+            }
+            Some(t.clone()).filter(|t| !sheet_tiles(t).is_empty())
+        }
+        Some(v) => return Err(format!("ERR: 'sheet' must be a boolean or a tile list, got {v}")),
+    };
+    Ok((o, sheet))
 }
 
 struct ToolCallResult {
@@ -89,8 +138,10 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+const VIEW_HELP: &str = "PNG view: quad (2x2 front/right/top/34)|sheet|front|back|right|left|top|iso|34 (front-left 3/4)|\"az,el\" degrees (az 0 front, 90 right, -90 left)";
+
 fn tools_schema() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "eval",
             "description": format!("Run Sculta-Pipe (strict=true default auto-rolls back; auto-lints; out[] exports + inline PNG).\n{SPEC_PIPE}"),
@@ -103,7 +154,9 @@ fn tools_schema() -> Value {
                     "part": { "type": "string" },
                     "scene": { "type": "boolean", "description": "All parts." },
                     "size": { "type": "integer" },
-                    "view": { "type": "string", "enum": ["quad", "front", "back", "right", "left", "top", "iso"] }
+                    "view": { "type": "string", "description": VIEW_HELP },
+                    "focus": { "type": "string", "description": "PNG close-up of this part in the scene (perspective, lit)." },
+                    "zoom": { "type": "number", "description": "focus: times closer than a full fit (default 1)." }
                 },
                 "required": ["code"]
             }
@@ -116,7 +169,7 @@ fn tools_schema() -> Value {
                 "properties": {
                     "topic": {
                         "type": "string",
-                        "enum": ["deform", "curves", "uv", "normals", "remesh", "scene"],
+                        "enum": ["deform", "curves", "uv", "normals", "remesh", "scene", "organic"],
                         "description": "Spec topic."
                     },
                     "part": { "type": "string" },
@@ -147,11 +200,187 @@ fn tools_schema() -> Value {
                     "part": { "type": "string" },
                     "scene": { "type": "boolean", "description": "All parts." },
                     "size": { "type": "integer", "description": "PNG px." },
-                    "view": { "type": "string", "description": "quad|front|back|right|left|top|iso" }
+                    "view": { "type": "string", "description": VIEW_HELP },
+                    "focus": { "type": "string", "description": "PNG close-up of this part in the scene." },
+                    "zoom": { "type": "number", "description": "focus: times closer than a full fit (default 1)." }
+                }
+            }
+        },
+        {
+            "name": "look",
+            "description": "See the model: returns an image inline (orthographic views; with ref: reference crop | model | overlay, red=missing blue=extra green=reference edges) + tris per part, bbox, IoU. Scene unchanged.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Render this code in a scratch scene instead of the session scene." },
+                    "view": { "type": ["string", "array"], "items": { "type": "string" }, "description": "34 (front-left 3/4)|front|back|left|right|top|iso|\"az,el\" (az 0 front, 90 right, -90 left)|sheet; several: array or ';'. Default 34." },
+                    "part": { "type": "string", "description": "Highlight and frame this part (others greyed); the IoU uses only this part." },
+                    "isolate": { "type": "boolean", "description": "With part: draw only that part." },
+                    "focus": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Frame these parts (no ref)." },
+                    "zoom": { "type": "number", "description": "Without ref: times closer (default 1)." },
+                    "size": { "type": "integer", "description": "Panel width px, 64..1024 (default 512)." },
+                    "tile": { "type": "integer", "description": "Contact-sheet tile px, 64..1024 (default min(size, 320))." },
+                    "ref": { "type": "string", "description": "Reference PNG (sheet)." },
+                    "ref_crop": { "type": ["string", "array"], "items": {}, "description": "Crop box per view: \"x,y,w,h\", [x,y,w,h] or a list of them." },
+                    "calib": { "type": "string", "description": "Calibration JSON (default <ref>.calib.json)." },
+                    "save_calib": { "type": "boolean", "description": "Store this call's crop + model-to-pixel transform per view." },
+                    "align": { "type": "string", "enum": ["auto", "bbox", "calib"], "description": "auto: stored calibration when present, else fit bbox." },
+                    "compare": { "type": "string", "enum": ["full", "overlay"], "description": "full = 3 panels, overlay = overlay only." },
+                    "thresh": { "type": "number", "description": "Reference background colour distance (default 15)." },
+                    "fill_holes": { "type": "boolean", "description": "Fill enclosed holes of the reference mask (default true)." },
+                    "out": { "type": "string", "description": "Also save the PNG here." }
+                }
+            }
+        },
+        {
+            "name": "check",
+            "description": "One compact text report, no image: eval ok/warnings, export re-check (watertight per GLB node), tris per part vs budget/target with a hint, lint counts + 5 worst, bbox, IoU per view vs ref crops with the region that misses most. code = whole script in a scratch scene; without code, the session scene.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Check this script in a scratch scene (session scene unchanged)." },
+                    "ref": { "type": "string", "description": "Reference PNG (sheet)." },
+                    "ref_crop": { "type": ["string", "array"], "items": {}, "description": "Crop box per view: \"x,y,w,h\", [x,y,w,h] or a list of them." },
+                    "view": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Views to compare, one per crop (front|back|left|right|top|AZ,EL)." },
+                    "align": { "type": "string", "enum": ["auto", "bbox", "calib"] },
+                    "calib": { "type": "string" },
+                    "thresh": { "type": "number" },
+                    "fill_holes": { "type": "boolean" },
+                    "budget": { "type": ["string", "object"], "description": "Triangles per part: \"Head=3000,Grip+GripStrap=2500\" or {\"Head\": 3000}." },
+                    "target_tris": { "type": "string", "description": "Overall target: N or MIN-MAX." },
+                    "out": { "type": "string", "description": "Export the scene here first (.glb is re-read and checked)." },
+                    "render": { "type": "string", "description": "Also write a PNG here (ref comparison, else a contact sheet)." },
+                    "hide": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Parts left out of the IoU silhouettes and the PNG (still counted in tris/lint/export)." }
                 }
             }
         }
-    ])
+    ]);
+    // eval/export PNG output and look share the renderer flags.
+    for t in tools.as_array_mut().into_iter().flatten() {
+        if matches!(t["name"].as_str(), Some("eval" | "export" | "look")) {
+            if let Some(props) = t["inputSchema"]["properties"].as_object_mut() {
+                props.extend(render_arg_schema());
+            }
+        }
+    }
+    tools
+}
+
+/// Text form of a JSON argument for `LookOptions::set`: arrays join with ',' (numbers) or ';'.
+fn look_arg_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(items) if items.iter().all(Value::is_number) => {
+            items.iter().map(look_arg_text).collect::<Vec<_>>().join(",")
+        }
+        Value::Array(items) => items.iter().map(look_arg_text).collect::<Vec<_>>().join(";"),
+        other => other.to_string(),
+    }
+}
+
+fn look_tool(scene: &mut Scene, args: &Value) -> Result<ToolOk, String> {
+    let mut opts = sculta_core::look::LookOptions::default();
+    let mut out = None;
+    let mut code = None;
+    for (k, v) in args.as_object().into_iter().flatten() {
+        match (k.as_str(), v) {
+            (_, Value::Null) => {}
+            ("code", Value::String(c)) => code = Some(c.as_str()),
+            ("out", Value::String(p)) => out = Some(p.clone()),
+            ("code" | "out", other) => return Err(format!("ERR: '{k}' must be a string, got {other}")),
+            _ => opts.set(k, &look_arg_text(v)).map_err(|e| format!("ERR: {e}"))?,
+        }
+    }
+    let roots = ROOTS.get().map(Vec::as_slice).unwrap_or(&[]);
+    for p in opts.reference.iter().chain(opts.calib.iter()) {
+        check_inside_roots(roots, &p.to_string_lossy(), "look input")?;
+    }
+    let mut writes: Vec<String> = out.iter().cloned().collect();
+    if opts.save_calib {
+        writes.extend(opts.calib_path().map(|p| p.to_string_lossy().into_owned()));
+    }
+    check_out_paths(&writes)?;
+    let res = match code {
+        Some(src) => {
+            let mut scratch = Scene::new();
+            scratch.set_fs_import_roots(scene.fs_import_roots().to_vec());
+            scratch.allow_fs_import = scene.allow_fs_import;
+            eval_script(&mut scratch, Dialect::Pipe, src).map_err(|e| format!("ERR: {e}"))?;
+            sculta_core::look::look(&scratch, &opts)
+        }
+        None => {
+            let r = sculta_core::look::look(scene, &opts);
+            if r.is_ok() {
+                scene.mark_rendered();
+            }
+            r
+        }
+    }
+    .map_err(|e| format!("ERR: {e}"))?;
+    let mut text = res.text;
+    if let Some(p) = out {
+        std::fs::write(&p, &res.png).map_err(|e| format!("ERR: write {p}: {e}"))?;
+        text.push_str(&format!("\nsaved {p}"));
+    }
+    Ok(ToolOk::with_pngs(text, vec![res.png]))
+}
+
+/// `check`: the `sculta check` report as text (no inline image).
+fn check_tool(scene: &mut Scene, args: &Value) -> Result<ToolOk, String> {
+    use sculta_core::check::{check, parse_budget, parse_target, CheckOptions};
+    let mut opts = CheckOptions::default();
+    let mut look = sculta_core::look::LookOptions::default();
+    let (mut code, mut render) = (None, None);
+    let text = |k: &str, v: &Value| v.as_str().map(str::to_string).ok_or_else(|| format!("ERR: '{k}' must be a string, got {v}"));
+    for (k, v) in args.as_object().into_iter().flatten() {
+        match k.as_str() {
+            _ if v.is_null() => {}
+            "code" => code = Some(text(k, v)?),
+            "out" => opts.out = Some(PathBuf::from(text(k, v)?)),
+            "render" => render = Some(text(k, v)?),
+            "hide" => opts.hide.extend(look_arg_text(v).split([',', ';']).map(str::trim).filter(|n| !n.is_empty()).map(String::from)),
+            "target_tris" => opts.target = Some(parse_target(&look_arg_text(v)).map_err(|e| format!("ERR: {e}"))?),
+            "budget" => {
+                opts.budget = match v.as_object() {
+                    Some(m) => m
+                        .iter()
+                        .map(|(n, t)| t.as_u64().map(|t| (n.clone(), t as usize)).ok_or_else(|| format!("ERR: budget '{n}' must be a whole number")))
+                        .collect::<Result<_, _>>()?,
+                    None => parse_budget(&text(k, v)?).map_err(|e| format!("ERR: {e}"))?,
+                }
+            }
+            _ => look.set(k, &look_arg_text(v)).map_err(|e| format!("ERR: {e}"))?,
+        }
+    }
+    let roots = ROOTS.get().map(Vec::as_slice).unwrap_or(&[]);
+    for p in look.reference.iter().chain(look.calib.iter()) {
+        check_inside_roots(roots, &p.to_string_lossy(), "check input")?;
+    }
+    let writes: Vec<String> = opts.out.iter().map(|p| p.to_string_lossy().into_owned()).chain(render.iter().cloned()).collect();
+    check_out_paths(&writes)?;
+    if look.reference.is_some() {
+        opts.look = Some(look);
+    } else if !look.crops.is_empty() {
+        return Err("ERR: ref_crop needs ref".into());
+    }
+    opts.render = render.is_some();
+    let res = match code {
+        Some(src) => {
+            let mut scratch = Scene::new();
+            scratch.set_fs_import_roots(scene.fs_import_roots().to_vec());
+            scratch.allow_fs_import = scene.allow_fs_import;
+            let obs = eval_script(&mut scratch, Dialect::Pipe, &src).map_err(|e| format!("ERR: {e}"))?;
+            check(&scratch, Some(&obs), &opts)
+        }
+        None => check(scene, None, &opts),
+    }
+    .map_err(|e| format!("ERR: {e}"))?;
+    let mut out = res.text;
+    if let (Some(p), Some(png)) = (render, res.png) {
+        std::fs::write(&p, png).map_err(|e| format!("ERR: write {p}: {e}"))?;
+        out.push_str(&format!("\nsaved {p}"));
+    }
+    Ok(ToolOk::text(out))
 }
 
 fn collect_eval_out_paths(args: &Value) -> Result<Vec<String>, String> {
@@ -253,19 +482,29 @@ fn export_options<'a>(args: &'a Value, paths: &[String]) -> Result<ExportOptions
     let size = opt_arg(args, "size", "an integer", |v| v.as_f64().filter(|n| n.fract() == 0.0))?
         .unwrap_or(512.0);
     let view = opt_arg(args, "view", "a string", Value::as_str)?.unwrap_or("quad").trim();
+    let zoom = opt_arg(args, "zoom", "a number", Value::as_f64)?.unwrap_or(1.0);
+    let focus = match opt_str(args, "focus")? {
+        Some(f) => {
+            if !(zoom.is_finite() && zoom > 0.0) {
+                return Err(format!("ERR: 'zoom' must be > 0, got {zoom}"));
+            }
+            Some((f, zoom))
+        }
+        None => None,
+    };
+    let (look, sheet) = render_args(args)?;
     if paths.iter().any(|p| Path::new(p).extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))) {
         if !(0.0..=u32::MAX as f64).contains(&size) {
             return Err(format!("ERR: 'size' must be a non-negative 32-bit integer, got {size}"));
         }
-        if !matches!(view.to_ascii_lowercase().as_str(),
-            "quad" | "all" | "front" | "f" | "back" | "b" | "right" | "r" | "left" | "l" | "top" | "t" | "iso" | "hero"
-        ) {
-            return Err("ERR: 'view' must name a preview angle: quad, front, back, right, left, top, or iso".into());
+        if !matches!(view.to_ascii_lowercase().as_str(), "quad" | "all" | "sheet") {
+            parse_view(view).map_err(|e| format!("ERR: 'view' must be quad, sheet or a view: {e}"))?;
         }
     }
-    Ok(ExportOptions { part, is_scene, size: size as usize, view })
+    Ok(ExportOptions { focus, part, is_scene, size: size as usize, view, look, sheet })
 }
 
+#[cfg(test)]
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
         let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
@@ -275,13 +514,56 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// PNG output of `eval`/`export` through the look renderer. Without `scene` or `focus` only
+/// `part` (default: the last part) is drawn; `quad` is a 2x2 sheet and a sheet's total width
+/// is `size`.
+fn export_look_png(scene: &mut Scene, p: &str, eo: &ExportOptions<'_>) -> Result<(String, Option<Vec<u8>>), String> {
+    let path = PathBuf::from(p);
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("ERR: {e}"))?;
+    }
+    let t0 = Instant::now();
+    let view = eo.view;
+    let quad = view.eq_ignore_ascii_case("quad") || view.eq_ignore_ascii_case("all");
+    let named_sheet = view.eq_ignore_ascii_case("sheet");
+    let mut o = eo.look.clone();
+    if !quad && !named_sheet {
+        o.set_view(view).map_err(|e| format!("ERR: {e}"))?;
+    } else if eo.focus.is_some() {
+        o.set_view("34").map_err(|e| format!("ERR: {e}"))?;
+    }
+    if let Some((f, zoom)) = eo.focus {
+        o.focus = vec![f.to_string()];
+        o.zoom = zoom;
+    }
+    let tiles = eo.sheet.as_deref().or(named_sheet.then_some(DEFAULT_SHEET)).or((quad && eo.focus.is_none()).then_some("front;right;top;34"));
+    // Image size clamps to 128..2048 px as the old preview did (keeps inline images small).
+    let size = eo.size.clamp(128, 2048);
+    let px = tiles.map_or(size, |t| size / o.sheet_cols(sheet_tiles(t).len()));
+    (o.width, o.height) = (px, px);
+    let only = if eo.is_scene || eo.focus.is_some() { None } else { eo.part.or(scene.last_part_name()).map(str::to_string) };
+    let img = scene.look_with(&o, tiles, only.as_deref()).map_err(|e| format!("ERR: {e}"))?;
+    let bytes = img.to_png();
+    std::fs::write(&path, &bytes).map_err(|e| format!("ERR: {e}"))?;
+    scene.mark_rendered();
+    let (w, h) = (img.width, img.height);
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let mut msg = match eo.focus {
+        Some((f, zoom)) => format!("OK rendered {w}x{h} focus '{f}' view {} zoom {zoom} '{p}'", if quad { "34" } else { view }),
+        None if eo.is_scene => format!("OK rendered {w}x{h} scene {view} preview '{p}' (parts={}) [{ms:.2}ms]", scene.part_names().len()),
+        None => format!("OK rendered {w}x{h} {view} preview '{p}' [{ms:.2}ms]"),
+    };
+    for n in &img.notes {
+        msg.push_str(&format!("\nNOTE: {n}"));
+    }
+    Ok((msg, Some(bytes)))
+}
+
 fn export_single_path(
     scene: &mut Scene,
     p: &str,
     part: Option<&str>,
     is_scene: bool,
-    size: usize,
-    view: &str,
 ) -> Result<(String, Option<Vec<u8>>), String> {
     let path = PathBuf::from(p);
     if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -294,25 +576,7 @@ fn export_single_path(
         .unwrap_or_default();
 
     if is_scene {
-        if ext == "png" {
-            let t0 = Instant::now();
-            let bytes = scene
-                .render_preview_scene_view_bytes(size, view)
-                .and_then(|bytes| {
-                    std::fs::write(&path, &bytes)
-                        .map(|()| bytes)
-                        .map_err(|e| SceneError::OpFailed(e.to_string()))
-                })
-                .map_err(|e| format!("ERR: {e}"))?;
-            scene.mark_rendered();
-            let (w, h) = png_dimensions(&bytes).unwrap_or((size as u32, size as u32));
-            let msg = format!(
-                "OK rendered {w}x{h} scene {view} preview '{p}' (parts={}) [{:.2}ms]",
-                scene.part_names().len(),
-                t0.elapsed().as_secs_f64() * 1000.0
-            );
-            Ok((msg, Some(bytes)))
-        } else if ext == "svg" {
+        if ext == "svg" {
             let t0 = Instant::now();
             scene
                 .export_blueprint_svg_scene(&path)
@@ -335,23 +599,6 @@ fn export_single_path(
             );
             Ok((msg, None))
         }
-    } else if ext == "png" {
-        let t0 = Instant::now();
-        let bytes = scene
-            .render_preview_view_bytes(part, size, view)
-            .and_then(|bytes| {
-                std::fs::write(&path, &bytes)
-                    .map(|()| bytes)
-                    .map_err(|e| SceneError::OpFailed(e.to_string()))
-            })
-            .map_err(|e| format!("ERR: {e}"))?;
-        scene.mark_rendered();
-        let (w, h) = png_dimensions(&bytes).unwrap_or((size as u32, size as u32));
-        let msg = format!(
-            "OK rendered {w}x{h} {view} preview '{p}' [{:.2}ms]",
-            t0.elapsed().as_secs_f64() * 1000.0
-        );
-        Ok((msg, Some(bytes)))
     } else if ext == "svg" {
         let t0 = Instant::now();
         scene
@@ -442,10 +689,15 @@ fn export_paths(
     mut lines: Vec<String>,
 ) -> Result<ToolOk, String> {
     let after_eval = !lines.is_empty();
-    let ExportOptions { part, is_scene, size, view } = options;
+    let (part, is_scene) = (options.part, options.is_scene);
     let mut pngs = Vec::new();
     for p in paths {
-        match export_single_path(scene, p, part, is_scene, size, view) {
+        let res = if p.to_ascii_lowercase().ends_with(".png") {
+            export_look_png(scene, p, &options)
+        } else {
+            export_single_path(scene, p, part, is_scene)
+        };
+        match res {
             Ok((msg, maybe_png)) => {
                 lines.push(msg);
                 if let Some(bytes) = maybe_png {
@@ -475,10 +727,12 @@ fn export_paths(
 
 /// The argument names of each tool, as in `tools_schema()` (a test keeps the two equal).
 const TOOL_ARGUMENTS: &[(&str, &[&str])] = &[
-    ("eval", &["code", "out", "part", "scene", "size", "strict", "view"]),
+    ("eval", &["code", "cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "out", "part", "scene", "sheet", "size", "strict", "view", "wire", "zoom"]),
     ("inspect", &["lint", "part", "topic"]),
     ("tx", &["action", "tag"]),
-    ("export", &["part", "path", "paths", "scene", "size", "view"]),
+    ("export", &["cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "part", "path", "paths", "scene", "sheet", "size", "view", "wire", "zoom"]),
+    ("check", &["align", "budget", "calib", "code", "fill_holes", "hide", "out", "ref", "ref_crop", "render", "target_tris", "thresh", "view"]),
+    ("look", &["align", "calib", "code", "cols", "compare", "fill_holes", "focus", "grid", "hide", "highlight", "isolate", "labels", "no_ref", "no_tex", "ortho", "out", "part", "ref", "ref_crop", "save_calib", "sheet", "size", "thresh", "tile", "view", "wire", "zoom"]),
 ];
 
 /// Refuse an argument the tool does not declare, so a typo (`stirct`) or an option the tool
@@ -602,8 +856,10 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
             let options = export_options(args, &paths)?;
             export_paths(scene, &paths, options, Vec::new())
         }
+        "look" => look_tool(scene, args),
+        "check" => check_tool(scene, args),
         other => Err(format!(
-            "ERR: unknown tool '{other}' (valid: eval, inspect, tx, export)"
+            "ERR: unknown tool '{other}' (valid: eval, inspect, tx, export, look, check)"
         )),
     }
 }
@@ -916,6 +1172,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn check_tool_reports_text_only() {
+        let mut scene = Scene::new();
+        let r = handle_tool_call(&mut scene, "check", &json!({ "code": "A = box(1,1,1)\nB = box(1,1,1, at=(3,0,0))", "budget": { "A": 10 }, "target_tris": "100-200" }));
+        assert!(!r.is_error, "{}", r.text);
+        assert!(r.text.contains("budget: A 12/10 OVER") && r.text.contains("unbudgeted: B 12") && r.text.contains("UNDER"), "{}", r.text);
+        assert!(scene.part_names().is_empty(), "code runs in a scratch scene");
+        let r = handle_tool_call(&mut scene, "check", &json!({ "code": "A = box(1,1,1)\nB = box(1,1,1, at=(3,0,0))", "hide": ["B"] }));
+        assert!(!r.is_error && r.text.contains("B 12"), "hide keeps tris: {}", r.text);
+        let r = handle_tool_call(&mut scene, "check", &json!({ "code": "A = nosuch(1)" }));
+        assert!(r.is_error && r.text.starts_with("ERR:"), "{}", r.text);
+        assert!(handle_tool_call(&mut scene, "check", &json!({ "budget": "A" })).is_error);
+        assert!(!handle_tool_call(&mut scene, "eval", &json!({ "code": "a = box(1,1,1)" })).is_error);
+        let r = handle_tool_call(&mut scene, "check", &json!({}));
+        assert!(!r.is_error && r.text.contains("parts: a 12") && !r.text.contains("eval ok"), "{}", r.text);
+    }
+
+    #[test]
     fn issue_490_mcp_reports_perturbed_boolean() {
         let code = "p=box(2,2,2)|add(box(1,1,1)|rot(0,0,0.0000001),at=(1.499999,1,1.5))";
         let marker = "SCULTA_BOOLEAN_APPROXIMATE";
@@ -1046,7 +1319,7 @@ mod tests {
         let topic_prop = &inspect["inputSchema"]["properties"]["topic"];
         assert_eq!(
             topic_prop["enum"],
-            json!(["deform", "curves", "uv", "normals", "remesh", "scene"])
+            json!(["deform", "curves", "uv", "normals", "remesh", "scene", "organic"])
         );
         assert!(topic_prop["description"].as_str().is_some());
 
@@ -1173,7 +1446,7 @@ mod tests {
         assert!(r.is_error, "{}", r.text);
         assert_eq!(
             r.text,
-            "ERR: export: unknown argument 'camera' (valid: part, path, paths, scene, size, view)"
+            "ERR: export: unknown argument 'camera' (valid: cols, focus, grid, hide, highlight, labels, no_ref, no_tex, ortho, part, path, paths, scene, sheet, size, view, wire, zoom)"
         );
         assert!(!cam.exists());
 
@@ -1181,7 +1454,7 @@ mod tests {
         let r = handle_tool_call(&mut scene, "eval", &json!({ "code": "c = box(1, 1, 1)", "stirct": false }));
         assert_eq!(
             r.text,
-            "ERR: eval: unknown argument 'stirct' (valid: code, out, part, scene, size, strict, view)"
+            "ERR: eval: unknown argument 'stirct' (valid: code, cols, focus, grid, hide, highlight, labels, no_ref, no_tex, ortho, out, part, scene, sheet, size, strict, view, wire, zoom)"
         );
         assert_eq!(scene.part_names().len(), 1);
         let r = handle_tool_call(&mut scene, "inspect", &json!({ "lnit": true }));
@@ -1210,10 +1483,105 @@ mod tests {
             ("inspect", json!({ "part": "d", "lint": false })),
             ("inspect", json!({ "topic": "uv" })),
             ("tx", json!({ "action": "checkpoint", "tag": "t" })),
+            ("look", json!({ "code": "q = box(1,1,1)", "view": ["left", "30,20"], "part": "q", "zoom": 1.5, "size": 64, "out": tmp.join("look.png"),
+                "align": "bbox", "compare": "full", "thresh": 15, "fill_holes": true, "save_calib": false })),
         ] {
             let r = handle_tool_call(&mut scene, tool, &args);
             assert!(!r.is_error, "{tool} {args}: {}", r.text);
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn look_returns_an_inline_png_image_block() {
+        let tmp = std::env::temp_dir().join(format!("sculta-mcp-look-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Reference: grey sheet with a white square; compare a cube against it.
+        let rgb: Vec<u8> = (0..120 * 80).flat_map(|i| {
+            let (x, y) = (i % 120, i / 120);
+            if (40..80).contains(&x) && (20..60).contains(&y) { [250, 250, 250] } else { [60, 60, 60] }
+        }).collect();
+        let sheet = tmp.join("sheet.png");
+        std::fs::write(&sheet, sculta_core::look::Canvas { w: 120, h: 80, rgb }.png()).unwrap();
+        let mut scene = Scene::new();
+        assert!(!handle_tool_call(&mut scene, "eval", &json!({ "code": "a = box(1,1,1)" })).is_error);
+        let r = handle_tool_call(&mut scene, "look", &json!({ "view": "front", "ref": sheet, "ref_crop": [20, 10, 80, 60], "size": 160 }));
+        assert!(!r.is_error, "{}", r.text);
+        assert!(r.text.contains("front: IoU 1.000") || r.text.contains("front: IoU 0.9"), "{}", r.text);
+        let (content, is_error) = tool_call_content(r);
+        assert!(!is_error);
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        assert!(content[1]["data"].as_str().unwrap().starts_with("iVBORw0KGgo"), "base64 PNG signature");
+        // Bad options are errors with no image.
+        let bad = handle_tool_call(&mut scene, "look", &json!({ "view": "sideways" }));
+        assert!(bad.is_error && bad.png_blocks.is_empty(), "{}", bad.text);
+        let bad = handle_tool_call(&mut scene, "look", &json!({ "ref_crop": "1,2,3,4" }));
+        assert!(bad.is_error, "{}", bad.text);
+        // Renderer flags pass through; view=sheet is a contact sheet; a sheet cannot use ref.
+        assert!(!handle_tool_call(&mut scene, "eval", &json!({ "code": "b = box(0.3,0.3,0.3, at=(1,0,0))" })).is_error);
+        let r = handle_tool_call(&mut scene, "look", &json!({ "view": "-30,15", "part": "b", "wire": true, "labels": true, "highlight": ["a", "b"], "no_ref": true, "no_tex": true, "grid": true, "ortho": true, "size": 96 }));
+        assert!(!r.is_error && r.png_blocks.len() == 1, "{}", r.text);
+        let r = handle_tool_call(&mut scene, "look", &json!({ "view": "sheet", "size": 64 }));
+        assert!(!r.is_error && r.text.contains("sheet 34,front,left,right,back,top"), "{}", r.text);
+        let r = handle_tool_call(&mut scene, "look", &json!({ "sheet": "34;left", "ref": sheet, "size": 64 }));
+        assert!(r.is_error, "{}", r.text);
+        let r = handle_tool_call(&mut scene, "look", &json!({ "part": "b", "isolate": true, "size": 64 }));
+        assert!(!r.is_error, "{}", r.text);
+        let r = handle_tool_call(&mut scene, "look", &json!({ "hide": ["b"], "view": "sheet", "cols": 2, "tile": 64 }));
+        assert!(!r.is_error && r.text.contains("2 cols, 64 px tiles"), "{}", r.text);
+        let bad = handle_tool_call(&mut scene, "look", &json!({ "hide": "nope" }));
+        assert!(bad.is_error, "{}", bad.text);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn eval_and_export_png_take_renderer_flags() {
+        let tmp = std::env::temp_dir().join(format!("sculta-mcp-flags-{}", std::process::id()));
+        let p = tmp.join("v.png");
+        let mut scene = Scene::new();
+        let r = handle_tool_call(
+            &mut scene,
+            "eval",
+            &json!({ "code": "a = box(1,1,1)\nb = box(0.4,0.4,0.4, at=(1,0,0))", "out": [p], "scene": true, "view": "-125,18",
+                     "highlight": "b", "wire": true, "labels": true, "grid": true, "no_ref": true, "no_tex": true, "ortho": false, "size": 128 }),
+        );
+        assert!(!r.is_error && r.png_blocks.len() == 1, "{}", r.text);
+        assert!(r.text.contains("OK rendered 128x128 scene -125,18 preview"), "{}", r.text);
+        // quad = 2x2 sheet of the requested size; sheet=true = 3x2 reference views.
+        let r = handle_tool_call(&mut scene, "export", &json!({ "path": p, "scene": true, "size": 256 }));
+        assert!(r.text.contains("OK rendered 256x256 scene quad"), "{}", r.text);
+        let r = handle_tool_call(&mut scene, "export", &json!({ "path": p, "scene": true, "view": "sheet", "size": 300 }));
+        assert!(r.text.contains("OK rendered 300x200 scene sheet"), "{}", r.text);
+        let r = handle_tool_call(&mut scene, "export", &json!({ "path": p, "scene": true, "sheet": "34;left", "size": 256 }));
+        assert!(r.text.contains("OK rendered 256x128"), "{}", r.text);
+        let bad = handle_tool_call(&mut scene, "export", &json!({ "path": p, "highlight": "nope" }));
+        assert!(bad.is_error && bad.text.contains("unknown part"), "{}", bad.text);
+        let bad = handle_tool_call(&mut scene, "export", &json!({ "path": p, "sheet": 3 }));
+        assert!(bad.is_error, "{}", bad.text);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn focus_renders_a_close_up_of_one_part() {
+        let tmp = std::env::temp_dir().join(format!("sculta-mcp-focus-{}", std::process::id()));
+        let png = tmp.join("f.png");
+        let p = png.to_str().unwrap();
+        let mut scene = Scene::new();
+        let r = handle_tool_call(
+            &mut scene,
+            "eval",
+            &json!({ "code": "a = box(1, 1, 1)\nb = sphere(0.1, at=(0.6, 0, 0.6))", "out": [p], "focus": "b", "view": "30,20", "zoom": 2, "size": 96 }),
+        );
+        assert!(!r.is_error, "{}", r.text);
+        assert!(r.text.contains("focus 'b' view 30,20 zoom 2"), "{}", r.text);
+        assert_eq!(r.png_blocks.len(), 1);
+        let bad = handle_tool_call(&mut scene, "export", &json!({ "path": p, "focus": "b", "view": "sideways" }));
+        assert!(bad.is_error && bad.text.contains("az,el"), "{}", bad.text);
+        let missing = handle_tool_call(&mut scene, "export", &json!({ "path": p, "focus": "zz" }));
+        assert!(missing.is_error, "{}", missing.text);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1442,7 +1810,7 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let log_file = tmp_dir.join("fuzz_session.jsonl");
         let views = ["quad", "front", "back", "right", "left", "top", "iso"];
-        let topics = ["deform", "curves", "uv", "remesh", "scene"];
+        let topics = ["deform", "curves", "uv", "remesh", "scene", "organic"];
 
         let mut rng: u64 = 0x5A6E_4721_CAFE_BEEF;
         let mut next_u64 = || -> u64 {
@@ -1721,10 +2089,7 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         let eval_tool = tools.iter().find(|t| t["name"] == "eval").unwrap();
         assert_eq!(eval_tool["inputSchema"]["properties"]["part"]["type"], json!("string"));
         assert!(eval_tool["inputSchema"]["properties"]["out"]["description"].as_str().is_some());
-        assert_eq!(
-            eval_tool["inputSchema"]["properties"]["view"]["enum"],
-            json!(["quad", "front", "back", "right", "left", "top", "iso"])
-        );
+        assert!(eval_tool["inputSchema"]["properties"]["view"]["description"].as_str().unwrap().contains("az,el"));
 
         let tmp_dir = std::env::temp_dir().join(format!("sculta-mcp-ax-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);

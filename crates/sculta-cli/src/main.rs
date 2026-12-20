@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 mod camera;
+mod check;
+mod look;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,22 +27,91 @@ fn write_stdout_line(line: &str) -> bool {
     }
 }
 
-const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--pivot origin|center|base] [--smooth DEG]";
-const PREVIEW_OPTIONS: &str = "[--size PX] [--view quad|front|back|right|left|top|iso]";
+const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--seat-tolerance LEN] [--report-disjoint] [--budget] [--scene] [--pivot origin|center|base] [--smooth DEG]";
+/// `sculta render` flags that take a value (passed to `RenderOptions::set`, or `--sheet`).
+const LOOK_VALUE_FLAGS: &[&str] = &["--az", "--el", "--target", "--focus", "--highlight", "--title", "--sheet", "--hide", "--cols"];
+/// `sculta render` switches: flag, option key, value.
+const LOOK_BOOL_FLAGS: &[(&str, &str, &str)] = &[
+    ("--ortho", "ortho", "true"),
+    ("--persp", "ortho", "false"),
+    ("--wire", "wire", "true"),
+    ("--wireframe", "wire", "true"),
+    ("--labels", "labels", "true"),
+    ("--grid", "grid", "true"),
+    ("--no-outline", "outline", "false"),
+    ("--no-ao", "ao", "false"),
+    ("--no-tex", "textures", "false"),
+    ("--no-ref", "refs", "false"),
+    ("--no-scale", "scale_bar", "false"),
+    ("--no-info", "info", "false"),
+];
+
+/// `sculta render` / `eval --render` through the look renderer: whole scene (or only `only`)
+/// with textures and overlays; the default `quad` view becomes a front/right/top/3-4 sheet and
+/// `--view sheet` the reference-sheet views. `size` is per tile for `render` and the total
+/// width for `eval` (`size_is_total`, its old 512 px quad).
+#[allow(clippy::too_many_arguments)]
+fn render_look(
+    scene: &Scene,
+    base: &sculta_core::render::look::RenderOptions,
+    sheet: Option<&str>,
+    view: &str,
+    explicit_angle: bool,
+    part: Option<&str>,
+    zoom: f64,
+    size: Option<usize>,
+    size_is_total: bool,
+    only: Option<&str>,
+    out: &Path,
+) -> Result<(), sculta_core::SceneError> {
+    use sculta_core::render::look::{sheet_tiles, DEFAULT_SHEET};
+    let err = sculta_core::SceneError::OpFailed;
+    let mut o = base.clone();
+    let quad = view.eq_ignore_ascii_case("quad") || view.eq_ignore_ascii_case("all");
+    let named_sheet = view.eq_ignore_ascii_case("sheet");
+    if !quad && !named_sheet {
+        o.set_view(view).map_err(err)?;
+    } else if part.is_some() && !explicit_angle {
+        o.set_view("34").map_err(err)?;
+    }
+    if let Some(p) = part {
+        o.focus = vec![p.to_string()];
+    }
+    if zoom != 1.0 {
+        o.zoom = zoom;
+    }
+    let tiles = sheet.or(named_sheet.then_some(DEFAULT_SHEET)).or((quad && part.is_none() && !explicit_angle).then_some("front;right;top;34"));
+    let mut px = size.unwrap_or(if tiles.is_some() { 512 } else { 768 });
+    if let (true, Some(t)) = (size_is_total, tiles) {
+        px /= o.sheet_cols(sheet_tiles(t).len());
+    }
+    let px = px.clamp(16, 4096);
+    (o.width, o.height) = (px, px);
+    let img = scene.look_with(&o, tiles, only)?;
+    for n in &img.notes {
+        eprintln!("NOTE: {n}");
+    }
+    std::fs::write(out, img.to_png()).map_err(|e| err(format!("write {}: {e}", out.display())))
+}
+
+const LOOK_OPTIONS: &str = "[--az DEG --el DEG] [--ortho|--persp] [--target X,Y,Z] [--focus A,B] [--highlight A,B] [--sheet \"34,left,front,top,back\"] [--cols N] [--hide A,B] [--wire] [--labels] [--grid] [--no-outline] [--no-ao] [--no-tex] [--no-ref] [--no-scale] [--no-info] [--title TEXT]";
+const PREVIEW_OPTIONS: &str = "[--size PX] [--view quad|sheet|front|back|right|left|top|iso|34|AZ,EL] [--part NAME [--zoom F]]";
 
 fn command_usage(cmd: &str) -> Option<String> {
     let options = match cmd {
         "eval" | "lint" => format!(
-            "{SCRIPT_OPTIONS} [--out|-o FILE] [--render PNG] [--draw SVG] {PREVIEW_OPTIONS} [file|-]"
+            "{SCRIPT_OPTIONS} [--out|-o FILE] [--render PNG] [--draw SVG] {PREVIEW_OPTIONS} {LOOK_OPTIONS} [file|-]"
         ),
         "render" => format!(
-            "{SCRIPT_OPTIONS} (--out|-o|--render) PNG [--draw SVG] [{PREVIEW_OPTIONS} | --camera FILE] [file|-]"
+            "{SCRIPT_OPTIONS} (--out|-o|--render) PNG [--draw SVG] [{PREVIEW_OPTIONS} {LOOK_OPTIONS} | --camera FILE] [file|-]"
         ),
         "draw" => format!(
             "{SCRIPT_OPTIONS} (--out|-o|--draw) SVG [--render PNG] {PREVIEW_OPTIONS} [file|-]"
         ),
         "inspect" => "[--unit|-u m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>".into(),
         "spec" => "[--dialect|-d pipe|compact] [--topic|-t TOPIC | TOPIC] [--gbnf]".into(),
+        "look" => look::USAGE.into(),
+        "check" => check::USAGE.into(),
         "version" => return Some("sculta version | sculta --version | sculta -V".into()),
         _ => return None,
     };
@@ -50,7 +121,7 @@ fn command_usage(cmd: &str) -> Option<String> {
 fn print_help() {
     let general_gap = LintOptions::for_profile(LintProfile::General).grazing_ratio;
     let mechanical_gap = LintOptions::for_profile(LintProfile::Mechanical).grazing_ratio;
-    let usage = ["eval", "lint", "render", "draw", "inspect", "spec", "version"]
+    let usage = ["eval", "lint", "render", "draw", "look", "check", "inspect", "spec", "version"]
         .iter()
         .filter_map(|cmd| command_usage(cmd))
         .collect::<Vec<_>>()
@@ -62,9 +133,20 @@ fn print_help() {
            --scene               Export/render/draw ALL named parts together\n\
                                  (default without --scene exports ONLY the last-modified part)\n\
            --out, -o FILE        Write a mesh or PNG. Repeat or separate paths with commas for eval and lint.\n\
-           --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
-           --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n\
+           --render PNG          Render preview PNG with the look renderer (textures, outlines; takes the\n\
+                                 `sculta render` flags below; --scene for the full assembly)\n\
+           --view VIEW           Preview angle: quad|sheet|front|back|right|left|top|iso|34|AZ,EL\n\
+                                 (default: quad; 34 = front-left 3/4 as on reference sheets, iso = front-right)\n\
            --size PX             Preview PNG size in pixels (default: 512)\n\
+           --part NAME           Close-up of one part in its scene: perspective, lit; --view az,el (deg,\n\
+                                 az 0 = front, 90 = right) or a named view; --zoom F (default 1 = fit)\n\
+           sculta render         Whole scene, textured (PNG), sRGB/linear as glTF; any camera: --view NAME|AZ,EL\n\
+                                 (also --view=-125,18, --az -125 --el 18), --ortho|--persp, --zoom F,\n\
+                                 --target X,Y,Z, --focus A,B (frame parts); overlays --wire --labels --grid,\n\
+                                 --highlight A,B (others greyed, hidden parts show orange), --no-outline\n\
+                                 --no-ao --no-tex --no-ref (refimage planes) --no-scale --no-info;\n\
+                                 --sheet \"34,left,front,top,back\" = labelled tiles (--size = tile px;\n\
+                                 tiles AZ:EL, or ';'-separated AZ,EL); default view = front/right/top/3-4 sheet\n\
            --camera FILE         Render one JSON camera frame (eye, target, up, width, height,\n\
                                  and ortho_height or fov_y_degrees)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
@@ -73,14 +155,20 @@ fn print_help() {
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
            --contact-tolerance L Absolute NEAR_GAP window in model units\n\
                                  (default: {general_gap:e} * each pair's bounding-box diagonal, {mechanical_gap:e} with --profile mechanical|print)\n\
+           --seat-tolerance L    Overlap depth (model units) reported as INFO SEATED, not PART_INTERSECTION\n\
+                                 (default: 3 mm in the model unit; 0 disables)\n\
            --report-disjoint     Also list DISJOINT pairs in the contact graph\n\
+           --budget              Print triangle counts: top 25 assignments (parts and _locals) and\n\
+                                 every exported part as a GLB reader counts them (index_count/3);\n\
+                                 booleans with input/tool/result triangles (WARN over 20000)\n\
            --json                Emit machine-readable JSON observation to stdout\n\
            --pivot MODE          glTF node origin for every part: origin|center|base (default: origin)\n\
            --smooth DEG          Default auto-smooth angle for parts that never call smooth()/flat() (0 = flat)\n\
          \n\
          EXAMPLES:\n\
            sculta eval --scene --out scene.glb --render preview.png scene.sculta\n\
-           sculta spec --topic deform     # also: curves, uv, remesh, scene\n\
+           sculta check m.sculta -o m.glb --target-tris 13000-15000 --budget \"Head=3000\" --ref sheet.png --ref-crop 822,38,126,401 --view left --hide Guide\n\
+           sculta spec --topic deform     # also: curves, uv, remesh, scene, organic\n\
          \n\
          EXIT CODES:\n\
            0  Success\n\
@@ -333,12 +421,34 @@ fn main() {
             }
             return;
         }
+        "look" => match look::run(&args[1..]) {
+            Ok(text) => {
+                write_stdout_line(&text);
+                return;
+            }
+            Err(e) => {
+                eprintln!("ERR: {e}");
+                process::exit(1);
+            }
+        },
+        // One compact text report per iteration: eval, export re-check, tris/budget, lint, bbox, IoU.
+        "check" => match check::run(&args[1..]) {
+            Ok(text) => {
+                write_stdout_line(&text);
+                return;
+            }
+            Err(e) => {
+                eprintln!("ERR: {e}");
+                process::exit(1);
+            }
+        },
         "eval" | "lint" | "render" | "draw" => {}
         other => unknown_command(other),
     }
 
     let is_lint_cmd = args[0] == "lint";
     let is_render_cmd = args[0] == "render";
+    let is_eval_cmd = args[0] == "eval";
     let is_draw_cmd = args[0] == "draw";
     let mut dialect = Dialect::Pipe;
     let mut unit: Option<Unit> = None;
@@ -350,7 +460,9 @@ fn main() {
     let mut lint_profile = LintProfile::General;
     let mut include_raw_box = false;
     let mut contact_tolerance: Option<f64> = None;
+    let mut seat_tolerance: Option<f64> = None;
     let mut report_disjoint = false;
+    let mut budget = false;
     let mut as_json = false;
     let mut export_scene = false;
     let mut out_paths: Vec<PathBuf> = Vec::new();
@@ -359,9 +471,27 @@ fn main() {
     let mut render_size: usize = 512;
     let mut render_view: String = "quad".into();
     let mut camera_path = None;
+    let mut focus_part: Option<String> = None;
+    let mut focus_zoom: f64 = 1.0;
     let mut preset_option = false;
     let mut in_file: Option<String> = None;
     let mut options_ended = false;
+    // `sculta render` look renderer options (textures, any camera, overlays, sheets).
+    let mut look = sculta_core::render::look::RenderOptions::default();
+    let mut sheet: Option<String> = None;
+    let mut size_given = false;
+    let mut angle_given = false;
+    // `--view=-125,18` style: split `--key=value` for value-taking flags so a negative value
+    // is never mistaken for a flag.
+    let args: Vec<String> = args
+        .iter()
+        .flat_map(|a| match a.split_once('=') {
+            Some((k, v)) if LOOK_VALUE_FLAGS.contains(&k) || matches!(k, "--view" | "--size" | "--zoom" | "--part" | "--out") => {
+                vec![k.to_string(), v.to_string()]
+            }
+            _ => vec![a.clone()],
+        })
+        .collect();
 
     let mut i = 1;
     while i < args.len() {
@@ -442,6 +572,7 @@ fn main() {
             }
             "--size" => {
                 preset_option = true;
+                size_given = true;
                 if option_value(&args, i).is_none() {
                     eprintln!("ERR: --size requires pixel integer");
                     process::exit(2);
@@ -463,6 +594,25 @@ fn main() {
                     process::exit(2);
                 }
                 render_view = args[i + 1].clone();
+                i += 2;
+            }
+            "--part" => {
+                preset_option = true;
+                focus_part = Some(option_value(&args, i).unwrap_or_else(|| {
+                    eprintln!("ERR: --part requires a part name");
+                    process::exit(2)
+                }).to_string());
+                i += 2;
+            }
+            "--zoom" => {
+                preset_option = true;
+                focus_zoom = option_value(&args, i)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|z| z.is_finite() && *z > 0.0)
+                    .unwrap_or_else(|| {
+                        eprintln!("ERR: --zoom requires a positive number");
+                        process::exit(2)
+                    });
                 i += 2;
             }
             "--strict" => {
@@ -487,6 +637,28 @@ fn main() {
             }
             "--critique" => {
                 critique = true;
+                i += 1;
+            }
+            flag if (is_render_cmd || is_eval_cmd) && LOOK_VALUE_FLAGS.contains(&flag) => {
+                preset_option = true;
+                // `--az -125` is a value: option_value only refuses `--x` and `-x`.
+                let Some(v) = option_value(&args, i).map(str::to_string) else {
+                    eprintln!("ERR: {flag} requires a value");
+                    process::exit(2);
+                };
+                angle_given |= matches!(flag, "--az" | "--el");
+                if flag == "--sheet" {
+                    sheet = Some(v);
+                } else if let Err(e) = look.set(flag, &v) {
+                    eprintln!("ERR: {e}");
+                    process::exit(2);
+                }
+                i += 2;
+            }
+            flag if (is_render_cmd || is_eval_cmd) && LOOK_BOOL_FLAGS.iter().any(|(f, _, _)| *f == flag) => {
+                preset_option = true;
+                let (_, key, val) = LOOK_BOOL_FLAGS.iter().find(|(f, _, _)| *f == flag).unwrap();
+                look.set(key, val).expect("known look flag");
                 i += 1;
             }
             "--profile" => {
@@ -521,6 +693,20 @@ fn main() {
                     }
                 }
                 i += 2;
+            }
+            "--seat-tolerance" => {
+                match option_value(&args, i).map(str::parse::<f64>) {
+                    Some(Ok(t)) if t.is_finite() && t >= 0.0 => seat_tolerance = Some(t),
+                    _ => {
+                        eprintln!("ERR: --seat-tolerance requires a non-negative length in model units");
+                        process::exit(2);
+                    }
+                }
+                i += 2;
+            }
+            "--budget" => {
+                budget = true;
+                i += 1;
             }
             "--report-disjoint" => {
                 report_disjoint = true;
@@ -611,16 +797,30 @@ fn main() {
     scene.strict_manifold = strict;
     scene.allow_fs_import = allow_fs_import;
     scene.fs_import_root = fs_import_root;
+    // Relative load()/texture= paths in a script file resolve next to the script.
+    scene.script_dir = in_file
+        .as_deref()
+        .filter(|p| *p != "-")
+        .and_then(|p| Path::new(p).parent())
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(Path::to_path_buf);
     // Script statements `pivot(...)` / `smooth(...)` override these command-line defaults.
     scene.export_settings = export_settings;
     if let Some(u) = unit {
         scene.unit = u;
     }
 
-    match eval_script_typed(&mut scene, dialect, &src) {
+    let (result, budget_rows) = if budget {
+        sculta_lang::with_budget(|| eval_script_typed(&mut scene, dialect, &src))
+    } else {
+        (eval_script_typed(&mut scene, dialect, &src), Default::default())
+    };
+    match result {
         Ok(mut obs) => {
             let total_objs = scene.part_names().len() + scene.total_instance_count();
-            let wrote_any = !out_paths.is_empty() || render_path.is_some() || draw_path.is_some();
+            let wrote_any = !out_paths.is_empty()
+                || (render_path.is_some() && focus_part.is_none() && !(is_render_cmd && camera_path.is_none()))
+                || draw_path.is_some();
             if !export_scene && wrote_any && total_objs > 1 {
                 let last = scene.last_part_name().unwrap_or("last");
                 let note = format!(
@@ -665,10 +865,11 @@ fn main() {
                 if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
                     let res = if let Some(ref path) = camera_path {
                         camera::render(&scene, export_scene, path, out)
-                    } else if export_scene {
-                        scene.render_preview_scene_view(out, render_size, &render_view)
                     } else {
-                        scene.render_preview_view(out, None, render_size, &render_view)
+                        // `eval --render` without --scene draws only the last part, as before.
+                        let only = (!is_render_cmd && !export_scene && focus_part.is_none()).then(|| scene.last_part_name()).flatten();
+                        let size = (size_given || !is_render_cmd).then_some(render_size);
+                        render_look(&scene, &look, sheet.as_deref(), &render_view, angle_given, focus_part.as_deref(), focus_zoom, size, !is_render_cmd, only, out)
                     };
                     if let Err(e) = res {
                         fail_output(format!("render failed: {e}"));
@@ -695,6 +896,7 @@ fn main() {
                 let mut opts = LintOptions::for_profile(lint_profile);
                 opts.include_raw_box = include_raw_box;
                 opts.contact_tolerance = contact_tolerance;
+                opts.seat_tolerance = seat_tolerance;
                 opts.report_disjoint = report_disjoint;
                 Some(scene.lint(opts))
             } else {
@@ -740,6 +942,15 @@ fn main() {
                     }
                 }
             }
+            if budget {
+                let table = budget_text(&scene, budget_rows);
+                // Keep stdout a single JSON document in --json mode.
+                if as_json {
+                    eprintln!("{table}");
+                } else {
+                    write_stdout_line(&table);
+                }
+            }
             if strict && !obs.ok {
                 process::exit(3);
             }
@@ -757,6 +968,88 @@ fn main() {
             process::exit(1);
         }
     }
+}
+
+/// A boolean whose result is larger than this many triangles gets a WARN line under `--budget`.
+const BOOL_TRIS_WARN: usize = 20_000;
+
+/// `--budget` report: the heaviest assignments and booleans, then every scene part's triangles as exported.
+fn budget_text(scene: &Scene, budget: sculta_lang::Budget) -> String {
+    const TOP: usize = 25;
+    let sculta_lang::Budget { assignments: mut rows, booleans: mut bools } = budget;
+    rows.sort_by(|a, b| b.tris.cmp(&a.tris).then(a.line.cmp(&b.line)));
+    let mut out = vec![format!("budget: top {} of {} mesh assignments by triangles", TOP.min(rows.len()), rows.len())];
+    out.push(format!("  {:>5}  {:>8}  name", "line", "tris"));
+    for r in rows.iter().take(TOP) {
+        out.push(format!("  {:>5}  {:>8}  {}", r.line, r.tris, r.name));
+    }
+    if !bools.is_empty() {
+        bools.sort_by(|a, b| b.result.cmp(&a.result).then(a.line.cmp(&b.line)));
+        out.push(format!("budget booleans: top {} of {} by result triangles", TOP.min(bools.len()), bools.len()));
+        out.push(format!("  {:>5}  {:>8}  {:>8}  {:>8}  {:>6}  op -> target", "line", "input", "tools", "result", "grow"));
+        for b in bools.iter().take(TOP) {
+            let grow = b.result as f64 / (b.input + b.tools).max(1) as f64;
+            out.push(format!(
+                "  {:>5}  {:>8}  {:>8}  {:>8}  {:>5.1}x  {} -> {}",
+                b.line, b.input, b.tools, b.result, grow, b.op, b.target
+            ));
+        }
+        for b in bools.iter().filter(|b| b.result > BOOL_TRIS_WARN) {
+            out.push(format!(
+                "WARN budget: line {} {}() -> {}: result {} tris > {BOOL_TRIS_WARN} (input {} + tools {})",
+                b.line, b.op, b.target, b.result, b.input, b.tools
+            ));
+        }
+    }
+    match scene.export_scene_glb_bytes(true).map_err(|e| e.to_string()).and_then(|b| glb_node_tris(&b)) {
+        Ok(mut parts) => {
+            parts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let total: usize = parts.iter().map(|p| p.1).sum();
+            out.push(format!("budget parts (scene GLB, index_count/3): total={total}"));
+            for (name, tris) in parts {
+                out.push(format!("  {tris:>8}  {name}"));
+            }
+        }
+        Err(e) => out.push(format!("budget parts: GLB export failed: {e}")),
+    }
+    out.join("\n")
+}
+
+/// Triangles per mesh node of a GLB, counted the way a glTF reader does: each triangle
+/// primitive's index count / 3 (vertex count / 3 when unindexed).
+fn glb_node_tris(glb: &[u8]) -> Result<Vec<(String, usize)>, String> {
+    let u32_at = |o: usize| glb.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let len = u32_at(12).ok_or("GLB too short")?;
+    let json: serde_json::Value = serde_json::from_slice(glb.get(20..20 + len).ok_or("bad GLB JSON chunk")?)
+        .map_err(|e| e.to_string())?;
+    let accessors = json["accessors"].as_array().cloned().unwrap_or_default();
+    let count = |i: &serde_json::Value| i.as_u64().and_then(|i| accessors.get(i as usize)?["count"].as_u64());
+    let mesh_tris: Vec<usize> = json["meshes"]
+        .as_array()
+        .map(|ms| {
+            ms.iter()
+                .map(|m| {
+                    m["primitives"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p["mode"].as_u64().unwrap_or(4) == 4)
+                        .filter_map(|p| count(&p["indices"]).or_else(|| count(&p["attributes"]["POSITION"])))
+                        .map(|n| n as usize / 3)
+                        .sum()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            let tris = *mesh_tris.get(n["mesh"].as_u64()? as usize)?;
+            Some((n["name"].as_str().unwrap_or("?").to_string(), tris))
+        })
+        .collect())
 }
 
 /// Exit with a usage error unless `path` ends in `.{ext}` (any case): the render path always

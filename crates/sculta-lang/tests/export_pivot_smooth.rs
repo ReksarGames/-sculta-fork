@@ -150,7 +150,7 @@ fn export_settings_roll_back_with_the_scene() {
     eval_script(&mut s, Dialect::Pipe, "a = box(1, 1, 1)\n").unwrap();
     s.checkpoint("before");
     eval_script(&mut s, Dialect::Pipe, "pivot(\"base\")\nsmooth(30)\n").unwrap();
-    assert_eq!(s.export_settings, ExportSettings { pivot: Pivot::Base, smooth_deg: Some(30.0) });
+    assert_eq!(s.export_settings, ExportSettings { pivot: Pivot::Base, smooth_deg: Some(30.0), ..Default::default() });
     s.rollback("before").unwrap();
     assert_eq!(s.export_settings, ExportSettings::default());
 }
@@ -180,4 +180,28 @@ fn glb_carries_provenance_and_per_node_qa_extras() {
     assert_eq!(sculta["components"], 1);
     assert_eq!(sculta["pivot"], "base");
     assert!((sculta["size"][2].as_f64().unwrap() - 40.0).abs() < 1e-9, "size is in model units");
+}
+
+#[test]
+fn axes_y_up_writes_script_coordinates_as_gltf() {
+    // A 3 m tall (Y) post whose bottom sits at y = 0.5, base pivot.
+    let s = run("axes(\"y_up\")\npivot(\"base\")\npost = box(1, 3, 1, at=(0, 2, 0))\n");
+    assert!(s.export_settings.y_up);
+    let glb = s.export_scene_glb_bytes(true).unwrap();
+    let json = glb_json(&glb);
+    assert_eq!(json["asset"]["extras"]["sculta_yup"], true);
+    let t: Vec<f64> = node(&json, "post")["translation"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!((t[0]).abs() < 1e-6 && (t[1] - 0.5).abs() < 1e-6 && t[2].abs() < 1e-6, "base pivot = bottom along Y: {t:?}");
+    // Read back into a default (Z-up) scene: the post stands 3 m tall along Z.
+    let m = sculta_core::import::import_mesh_bytes_with_opts(&glb, "glb", None).unwrap();
+    let bb = m.aabb();
+    assert!((bb.size().z - 3.0).abs() < 1e-4 && (bb.min.z - 0.5).abs() < 1e-4, "{bb:?}");
+    // Part export and the default stay as before; axes() validates its argument.
+    let z = run("post = box(1, 3, 1)\n");
+    assert!(!z.export_settings.y_up);
+    let mut bad = Scene::new();
+    assert!(eval_script(&mut bad, Dialect::Pipe, "axes(\"x_up\")\n").unwrap_err().contains("y_up"));
+    let part = s.export_part_glb_bytes(Some("post")).unwrap();
+    let pm = sculta_core::import::import_mesh_bytes_with_opts(&part, "glb", None).unwrap();
+    assert!((pm.aabb().size().z - 3.0).abs() < 1e-4);
 }

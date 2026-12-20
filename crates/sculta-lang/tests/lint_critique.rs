@@ -228,9 +228,9 @@ fn sealed_cavities_are_not_floating_shells() {
     }
 
     // A second lump of material is still a floating shell, and the void is not counted as one.
-    for code in [
-        "two = box(1, 1, 1) | add(box(1, 1, 1, at=(4, 0, 0)))",
-        "two = box(4, 4, 4) | cut(box(2, 2, 2)) | add(box(1, 1, 1, at=(6, 0, 0)))",
+    for (code, lump) in [
+        ("two = box(1, 1, 1) | add(box(1, 1, 1, at=(4, 0, 0)))", "c=(4.0000,"),
+        ("two = box(4, 4, 4) | cut(box(2, 2, 2)) | add(box(1, 1, 1, at=(6, 0, 0)))", "c=(6.0000,"),
     ] {
         let report = eval_clean_scene(code).lint(LintOptions::default());
         let floating: Vec<&str> = report
@@ -239,11 +239,14 @@ fn sealed_cavities_are_not_floating_shells() {
             .filter(|f| f.code == "FLOATING_SHELL")
             .map(|f| f.message.as_str())
             .collect();
-        assert_eq!(
-            floating,
-            ["2 disconnected shells in one part (overlap/union or split into named parts)"],
-            "{code}"
+        assert_eq!(floating.len(), 1, "{code}: {floating:?}");
+        assert!(
+            floating[0].starts_with("2 disconnected shells in one part (overlap/union or split into named parts); besides the largest: "),
+            "{code}: {floating:?}"
         );
+        // Exactly one stray shell listed: the lump, never the sealed void.
+        assert_eq!(floating[0].matches("c=(").count(), 1, "{code}: {floating:?}");
+        assert!(floating[0].contains(lump), "{code}: {floating:?}");
     }
 }
 
@@ -481,4 +484,98 @@ fn lint_of_an_empty_scene_says_nothing_was_checked() {
         assert!(report.clean, "{code}: {:?}", report.findings);
         assert_eq!(report.full_text(), "OK lint: 0 findings", "{code}");
     }
+}
+
+#[test]
+fn floating_shell_lists_the_stray_shells_with_centre_size_and_triangles() {
+    let s = eval_clean_scene("a = box(1, 1, 1) | add(box(0.2, 0.2, 0.2, at=(3, 0, 0)))");
+    let rep = s.lint(LintOptions::default());
+    let f = rep.findings.iter().find(|f| f.code == "FLOATING_SHELL").expect("FLOATING_SHELL");
+    assert!(
+        f.message.contains("c=(3.0000,0.0000,0.0000) size=(0.2000,0.2000,0.2000) tris=12"),
+        "{}",
+        f.message
+    );
+    // The largest shell (the main body) is not listed.
+    assert!(!f.message.contains("size=(1.0000"), "{}", f.message);
+}
+
+#[test]
+fn shallow_interpenetration_is_seated_info_and_deep_stays_an_intersection() {
+    // Pad sunk 2 mm into the front of a door: SEATED INFO, not PART_INTERSECTION.
+    let s = eval_clean_scene(
+        "door = box(1, 0.1, 1) | bevel(vertical, 0.01)\n\
+         pad = box(0.2, 0.05, 0.2, at=(0, -0.073, 0))",
+    );
+    let rep = s.lint(LintOptions::default());
+    assert!(!rep.findings.iter().any(|f| f.code == "PART_INTERSECTION"), "{:?}", rep.findings);
+    let seated = rep.findings.iter().find(|f| f.code == "SEATED").expect("SEATED");
+    assert_eq!(seated.severity, sculta_core::LintSeverity::Info);
+    assert!(!rep.has_warnings(), "{:?}", rep.findings);
+    assert_eq!(rep.contacts[0].kind, ContactKind::Seated);
+    assert!((rep.contacts[0].min_distance - 0.002).abs() < 1e-6, "{:?}", rep.contacts);
+
+    // seat_tolerance 0 disables it; the warning then names where the overlap is.
+    let strict = s.lint(LintOptions { seat_tolerance: Some(0.0), ..Default::default() });
+    let f = strict.findings.iter().find(|f| f.code == "PART_INTERSECTION").expect("PART_INTERSECTION");
+    assert!(f.message.contains("bbox overlap c=(0.0000,-0.0490,0.0000)"), "{}", f.message);
+
+    // The default is 3 mm in the scene unit: a 2-unit sink in a mm scene is seated.
+    let mm = eval_clean_scene(
+        "units(\"mm\")\ndoor = box(1000, 100, 1000)\npad = box(200, 50, 200, at=(0, -73, 0))",
+    );
+    assert!(mm.lint(LintOptions::default()).findings.iter().any(|f| f.code == "SEATED"));
+
+    // A thin rod rammed deep into a block: thin overlap sideways, buried tip -> intersection.
+    let rod = eval_clean_scene("block = box(1, 1, 1)\nrod = cyl(0.001, 1, axis=x, at=(0.6, 0, 0))");
+    let r = rod.lint(LintOptions::default());
+    assert!(r.findings.iter().any(|f| f.code == "PART_INTERSECTION"), "{:?}", r.findings);
+}
+
+#[test]
+fn budget_records_every_mesh_assignment_with_its_triangles() {
+    let mut scene = Scene::new();
+    let (res, rows) = sculta_lang::with_budget(|| {
+        eval_script(
+            &mut scene,
+            Dialect::Pipe,
+            "a = box(1, 1, 1)\n_b = [box(1, 1, 1, at=(3, 0, 0)), box(1, 1, 1, at=(6, 0, 0))]\nn = 2\nc = union(_b)",
+        )
+    });
+    res.expect("script failed");
+    let got: Vec<(usize, &str, usize)> =
+        rows.assignments.iter().map(|r| (r.line, r.name.as_str(), r.tris)).collect();
+    assert_eq!(got, [(1, "a", 12), (2, "_b", 24), (4, "c", 24)]);
+    // union(_b) of two disjoint boxes is one list union.
+    let b: Vec<_> = rows.booleans.iter().map(|b| (b.line, b.op.as_str(), b.target.as_str(), b.input, b.tools, b.result)).collect();
+    assert_eq!(b, [(4, "union(list)", "c", 12, 12, 24)]);
+    // Not recording outside with_budget.
+    let (_, none) = sculta_lang::with_budget(|| ());
+    assert!(none.assignments.is_empty() && none.booleans.is_empty());
+}
+
+#[test]
+fn budget_records_each_boolean_with_input_tool_and_result_triangles() {
+    let mut scene = Scene::new();
+    let (res, rows) = sculta_lang::with_budget(|| {
+        eval_script(
+            &mut scene,
+            Dialect::Pipe,
+            "plate = box(4, 4, 1)
+  | cut(cyl(0.3, 2, segs=8), at=[(-1, 0, 0), (1, 0, 0)])
+  | add(box(1, 1, 1, at=(0, 0, 1)))
+cap = cut(box(1, 1, 1), sphere(0.6, segs=8, rings=4))",
+        )
+    });
+    res.expect("script failed");
+    let b = &rows.booleans;
+    assert_eq!(b.len(), 3, "{b:?}");
+    assert_eq!((b[0].line, b[0].op.as_str(), b[0].target.as_str()), (2, "cut", "plate"));
+    // Box 12 tris; an 8-gon cylinder is 28, placed twice.
+    assert_eq!((b[0].input, b[0].tools), (12, 56));
+    assert!(b[0].result > 12, "{b:?}");
+    assert_eq!((b[1].line, b[1].op.as_str(), b[1].input, b[1].tools), (3, "add", b[0].result, 12));
+    assert_eq!((b[2].line, b[2].op.as_str(), b[2].target.as_str(), b[2].input), (4, "cut", "cap", 12));
+    let plate = rows.assignments.iter().find(|r| r.name == "plate").unwrap();
+    assert_eq!(plate.tris, b[1].result);
 }

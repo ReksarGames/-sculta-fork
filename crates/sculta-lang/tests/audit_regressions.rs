@@ -1100,3 +1100,34 @@ load_scene("arm.glb")"#).unwrap();
     eval_script(&mut baked, Dialect::Pipe, r#"load_scene("arm.glb")"#).unwrap();
     assert_eq!(s.export_scene_glb_bytes(true).unwrap(), baked.export_scene_glb_bytes(true).unwrap());
 }
+
+#[test]
+fn deg_constant_axis_names_beat_loop_variables_and_facing_skips_rounded_bevels() {
+    let cx = |s: &Scene, n: &str| {
+        let b = s.get_part(n).unwrap().aabb();
+        ((b.min.x + b.max.x) / 2.0, b.max.x - b.min.x)
+    };
+    // `deg` = pi/180; deg(x) still turns radians into degrees; a variable named deg wins.
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1, at=(30*deg,0,0))\nb = box(1,1,1, at=(deg(pi)/180,0,0))").unwrap();
+    assert!((cx(&s, "a").0 - std::f64::consts::PI / 6.0).abs() < 1e-9 && (cx(&s, "b").0 - 1.0).abs() < 1e-9);
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "deg = 2\na = box(1,1,1, at=(deg,0,0))").unwrap();
+    assert!((cx(&s, "a").0 - 2.0).abs() < 1e-9);
+
+    // A bare x/y/z in an axis slot is the axis even when a variable has that name.
+    let mut s = Scene::new();
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "p = union([cyl(0.004,0.006,axis=x,at=(x,0,0)) for x in [-0.03,0.03]])\nx = 5\nm = box(1,1,1, at=(x,0,0)) | mirror(x) | align(x,\"center\")\nc = cyl(0.1,1,16,x)\nq = cyl(0.1,1,axis=\"y\")\nz = 2\nr = box(1,1,1) | radial(4, r=2, axis=z) | deform(\"twist\", z, 30)",
+    )
+    .unwrap();
+    assert!((cx(&s, "p").1 - 0.066).abs() < 1e-9, "{:?}", cx(&s, "p"));
+    assert!(cx(&s, "m").1 > 10.0 && (cx(&s, "c").1 - 1.0).abs() < 1e-9);
+
+    // facing() without deg = 5 deg: the flat bottom only, not the segs=2 bevel strips.
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "p = box(0.05,0.05,0.02) | bevel(all,0.001,segs=2) | inset(facing((0,0,-1)),0.004)").unwrap();
+    assert!(eval_script(&mut s, Dialect::Pipe, "p = box(0.05,0.05,0.02) | bevel(all,0.001,segs=2) | inset(facing((0,0,-1),30),0.004)").is_err());
+}

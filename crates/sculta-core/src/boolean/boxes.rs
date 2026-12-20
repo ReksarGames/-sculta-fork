@@ -30,9 +30,12 @@ fn vertex(mesh: &mut PolyMesh, p: Vec3) -> usize {
 }
 
 fn recolor(face: &mut Face, verts: &[Vec3], src: Option<&ColorSrc>) {
-    face.colors.clear();
-    if let Some(src) = src {
-        face.colors.extend(face.verts.iter().map(|&vi| src.color_at(verts[vi])));
+    match src {
+        Some(src) => src.paint(face, verts),
+        None => {
+            face.colors.clear();
+            face.uvs.clear();
+        }
     }
 }
 
@@ -60,7 +63,6 @@ fn keep_face(out: &mut PolyMesh, source: &Face, verts: &[Vec3], colors: Option<&
         face.verts.extend(cuts);
     }
     if face.verts.len() != 4 {
-        face.uvs.clear();
         recolor(&mut face, &out.verts, colors);
     }
     out.faces.push(face);
@@ -222,7 +224,6 @@ pub(super) fn combine(
                     };
                     let mut face = source[index].clone();
                     face.verts.clear();
-                    face.uvs.clear();
                     for (s, t) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
                         let mut xyz = [0.0; 3];
                         xyz[axis] = p;

@@ -13,7 +13,10 @@
 pub mod analytic;
 pub mod boolean;
 #[doc(hidden)]
+pub mod bake;
+pub mod texbake;
 pub mod bvh4;
+pub mod check;
 mod cdt;
 pub mod curves;
 pub mod deform;
@@ -24,10 +27,12 @@ pub mod fs_roots;
 pub mod import;
 pub mod instancing;
 pub mod invariants;
+pub mod look;
 pub mod math;
 pub mod mesh;
 pub mod ops;
 pub mod primitives;
+pub mod organic;
 pub mod remesh;
 pub mod render;
 pub mod scene;

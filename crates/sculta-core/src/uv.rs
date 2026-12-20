@@ -1862,3 +1862,249 @@ fn unwrap_lscm_inner(
         texel_cv,
     })
 }
+
+/// Signed projection axis for [`uv_planar`]: `0..3` = x/y/z, `neg` = viewed from the negative side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjAxis {
+    pub axis: usize,
+    pub neg: bool,
+}
+
+impl ProjAxis {
+    /// Parse `x|y|z|+x|-x|...` (also `front`/`back`/`left`/`right`/`top`/`bottom`).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let (axis, neg) = match s.trim().to_ascii_lowercase().as_str() {
+            "x" | "+x" | "right" => (0, false),
+            "-x" | "left" => (0, true),
+            "y" | "+y" | "back" => (1, false),
+            "-y" | "front" => (1, true),
+            "z" | "+z" | "top" => (2, false),
+            "-z" | "bottom" => (2, true),
+            other => return Err(format!("unknown projection axis '{other}' (expected x|y|z|-x|-y|-z)")),
+        };
+        Ok(Self { axis, neg })
+    }
+
+    /// Dominant axis of a normal (Blender cube projection picks the same one).
+    pub fn of_normal(n: Vec3) -> Self {
+        let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+        if az >= ax && az >= ay {
+            Self { axis: 2, neg: n.z < 0.0 }
+        } else if ax >= ay {
+            Self { axis: 0, neg: n.x < 0.0 }
+        } else {
+            Self { axis: 1, neg: n.y < 0.0 }
+        }
+    }
+
+    /// Project `p` as seen from outside along this axis: u to the right, v up (+z on side views),
+    /// so text reads unmirrored on every side of a box.
+    #[inline]
+    pub fn project(self, p: Vec3) -> [f64; 2] {
+        let s = if self.neg { -1.0 } else { 1.0 };
+        match self.axis {
+            0 => [p.y * s, p.z],
+            1 => [-p.x * s, p.z],
+            _ => [p.x * s, p.y],
+        }
+    }
+}
+
+fn write_face_uvs(mesh: &mut PolyMesh, fi: usize, f: impl Fn(Vec3) -> [f64; 2]) {
+    let uvs: Vec<[f32; 2]> = mesh.faces[fi]
+        .verts
+        .iter()
+        .map(|&vi| {
+            let [u, v] = f(mesh.verts[vi]);
+            [u as f32, v as f32]
+        })
+        .collect();
+    mesh.faces[fi].uvs = uvs;
+}
+
+/// Per-face box (cube) projection: each face is projected along the dominant axis of its normal,
+/// `uv = coord * scale + offset`. `faces = None` maps every face. Linear in the face count.
+pub fn uv_box(mesh: &mut PolyMesh, scale: [f64; 2], offset: [f64; 2], faces: Option<&[usize]>) -> usize {
+    let all: Vec<usize>;
+    let list = match faces {
+        Some(l) => l,
+        None => {
+            all = (0..mesh.faces.len()).collect();
+            &all
+        }
+    };
+    for &fi in list {
+        let ax = ProjAxis::of_normal(mesh.face_normal(fi));
+        write_face_uvs(mesh, fi, |p| {
+            let [u, v] = ax.project(p);
+            [u * scale[0] + offset[0], v * scale[1] + offset[1]]
+        });
+    }
+    list.len()
+}
+
+/// Planar projection of the selected faces along one axis, `uv = coord * scale + offset`.
+pub fn uv_planar(mesh: &mut PolyMesh, axis: ProjAxis, scale: [f64; 2], offset: [f64; 2], faces: Option<&[usize]>) -> usize {
+    let all: Vec<usize>;
+    let list = match faces {
+        Some(l) => l,
+        None => {
+            all = (0..mesh.faces.len()).collect();
+            &all
+        }
+    };
+    for &fi in list {
+        write_face_uvs(mesh, fi, |p| {
+            let [u, v] = axis.project(p);
+            [u * scale[0] + offset[0], v * scale[1] + offset[1]]
+        });
+    }
+    list.len()
+}
+
+/// Fit the planar projection of `faces` into the atlas cell `rect = [u0, v0, u1, v1]`, given in image
+/// coordinates (origin at the image's top-left, v down — as glTF, Godot and image viewers count).
+/// `axis = None` groups the faces by the dominant axis of their normal (as `uv_box` does) and fits each
+/// group into the cell separately, so every side of a box or both sides of a plate show the whole cell;
+/// `axis = Some(..)` projects the whole selection along that one axis (a curved label spanning > 90°).
+/// Each group's top edge (its +v side in projection) lands on the cell's top; it is stretched to fill the
+/// cell. Returns the projection axis of each group.
+pub fn uv_rect(mesh: &mut PolyMesh, rect: [f64; 4], axis: Option<ProjAxis>, faces: &[usize]) -> Result<Vec<ProjAxis>, String> {
+    if faces.is_empty() {
+        return Err("uvrect: the face selection is empty".into());
+    }
+    let mut groups: Vec<(ProjAxis, Vec<usize>)> = Vec::new();
+    for &fi in faces {
+        let ax = axis.unwrap_or_else(|| ProjAxis::of_normal(mesh.face_normal(fi)));
+        match groups.iter_mut().find(|g| g.0 == ax) {
+            Some(g) => g.1.push(fi),
+            None => groups.push((ax, vec![fi])),
+        }
+    }
+    for (axis, list) in &groups {
+        fit_rect(mesh, rect, *axis, list)?;
+    }
+    Ok(groups.into_iter().map(|g| g.0).collect())
+}
+
+fn fit_rect(mesh: &mut PolyMesh, rect: [f64; 4], axis: ProjAxis, faces: &[usize]) -> Result<(), String> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for &fi in faces {
+        for &vi in &mesh.faces[fi].verts {
+            let p = axis.project(mesh.verts[vi]);
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    let (du, dv) = (hi[0] - lo[0], hi[1] - lo[1]);
+    if du <= 1e-12 || dv <= 1e-12 {
+        return Err(format!("uvrect: the selection is flat along the projection (axis {}); pass axis=", ["x", "y", "z"][axis.axis]));
+    }
+    let [u0, v0, u1, v1] = rect;
+    // Sculta stores V up (export writes 1 - v), so the image's top row v0 is internal 1 - v0.
+    for &fi in faces {
+        write_face_uvs(mesh, fi, |p| {
+            let [pu, pv] = axis.project(p);
+            let (tu, tv) = ((pu - lo[0]) / du, (pv - lo[1]) / dv);
+            [u0 + tu * (u1 - u0), (1.0 - v1) + tv * (v1 - v0)]
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use crate::primitives::make_box;
+
+    #[test]
+    fn box_projection_maps_every_face_unmirrored() {
+        let mut m = make_box(2.0, 4.0, 6.0, 1);
+        assert_eq!(uv_box(&mut m, [1.0, 1.0], [0.0, 0.0], None), m.faces.len());
+        for fi in 0..m.faces.len() {
+            let f = &m.faces[fi];
+            assert_eq!(f.uvs.len(), f.verts.len());
+            // Unmirrored: the UV winding matches the face winding seen from outside (positive area).
+            let a: f32 = (0..f.uvs.len())
+                .map(|i| {
+                    let (p, q) = (f.uvs[i], f.uvs[(i + 1) % f.uvs.len()]);
+                    p[0] * q[1] - q[0] * p[1]
+                })
+                .sum();
+            assert!(a > 0.0, "face {fi} mirrored (normal {:?})", m.face_normal(fi));
+        }
+    }
+
+    #[test]
+    fn rect_fills_the_cell_in_image_coordinates() {
+        let mut m = make_box(1.0, 1.0, 2.0, 1);
+        let front = crate::selector::FaceSelector::parse_simple("front").unwrap().select(&m);
+        let ax = uv_rect(&mut m, [0.25, 0.5, 0.5, 0.75], None, &front).unwrap();
+        assert_eq!(ax, vec![ProjAxis { axis: 1, neg: true }]);
+        let ztop = m.aabb().max.z;
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for &fi in &front {
+            for (uv, &vi) in m.faces[fi].uvs.iter().zip(&m.faces[fi].verts) {
+                // Internal V is up; the exported (image) V is 1 - v. Top of the face -> top of the cell.
+                let img_v = 1.0 - uv[1];
+                if (m.verts[vi].z - ztop).abs() < 1e-9 {
+                    assert!((img_v - 0.5).abs() < 1e-6, "top edge -> v0");
+                }
+                for k in 0..2 {
+                    let c = if k == 0 { uv[0] } else { img_v };
+                    lo[k] = lo[k].min(c);
+                    hi[k] = hi[k].max(c);
+                }
+            }
+        }
+        assert!((lo[0] - 0.25).abs() < 1e-6 && (hi[0] - 0.5).abs() < 1e-6, "{lo:?} {hi:?}");
+        assert!((lo[1] - 0.5).abs() < 1e-6 && (hi[1] - 0.75).abs() < 1e-6, "{lo:?} {hi:?}");
+        assert!(uv_rect(&mut m, [0.0, 0.0, 1.0, 1.0], None, &[]).is_err());
+    }
+
+    #[test]
+    fn rect_maps_each_side_of_a_box_into_the_whole_cell() {
+        let mut m = make_box(1.0, 0.1, 2.0, 1);
+        let all: Vec<usize> = (0..m.faces.len()).collect();
+        let axes = uv_rect(&mut m, [0.25, 0.5, 0.5, 0.75], None, &all).unwrap();
+        assert_eq!(axes.len(), 6);
+        for f in &m.faces {
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for uv in &f.uvs {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(uv[k]);
+                    hi[k] = hi[k].max(uv[k]);
+                }
+            }
+            // Every side spans the full cell: no side squeezed into a stripe.
+            assert!((hi[0] - lo[0] - 0.25).abs() < 1e-6 && (hi[1] - lo[1] - 0.25).abs() < 1e-6, "{lo:?} {hi:?}");
+        }
+        // An explicit axis keeps one projection for the whole selection.
+        assert_eq!(uv_rect(&mut m, [0.0, 0.0, 1.0, 1.0], ProjAxis::parse("-y").ok(), &all).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn box_projection_is_fast_on_50k_faces() {
+        // Bumpy 230x230 quad heightfield: 52 900 faces facing every way.
+        let n = 230;
+        let mut m = PolyMesh::new();
+        for j in 0..=n {
+            for i in 0..=n {
+                let (x, y) = (i as f64 * 0.01, j as f64 * 0.01);
+                m.add_vert(Vec3::new(x, y, (x * 40.0).sin() * (y * 37.0).cos() * 0.02));
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let v = j * (n + 1) + i;
+                m.add_face(vec![v, v + 1, v + n + 2, v + n + 1], 1, None);
+            }
+        }
+        let t = std::time::Instant::now();
+        uv_box(&mut m, [1.0, 1.0], [0.0, 0.0], None);
+        // Generous for debug builds; release runs in a few milliseconds.
+        assert!(t.elapsed().as_millis() < 2000, "{:?}", t.elapsed());
+    }
+}

@@ -142,7 +142,6 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
 
-    let idx3 = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
     let mut inside = vec![false; nx * ny * nz];
     for iz in 1..(nz - 1) {
         let row_off = iz * ny;
@@ -171,6 +170,113 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
 
+    let mut out = surface_nets(&mut inside, nx, ny, nz, origin, h, op_id, 2, |x, y, z, axis, a, mut mid| {
+        let px0 = origin.x + (x as f64) * h;
+        let py0 = origin.y + (y as f64) * h;
+        let pz0 = origin.z + (z as f64) * h;
+        let snap = |hits: &[f64], lo: f64, hi: f64, def: f64| -> f64 {
+            let mut best = def;
+            let mut best_d = h * 0.6;
+            for &xh in hits {
+                if xh >= lo - 1e-9 && xh <= hi + 1e-9 {
+                    let d = (xh - def).abs();
+                    if d < best_d {
+                        best_d = d;
+                        best = xh;
+                    }
+                }
+            }
+            best
+        };
+        match axis {
+            1 => {
+                let dy = (a >> 1) & 1;
+                let dz = (a >> 2) & 1;
+                let xs = &scanlines[(z + dz) * ny + (y + dy)];
+                let mut best = mid.x;
+                let mut best_d = h * 0.6;
+                for &(xh, _) in xs {
+                    if xh >= px0 - 1e-9 && xh <= px0 + h + 1e-9 {
+                        let d = (xh - mid.x).abs();
+                        if d < best_d {
+                            best_d = d;
+                            best = xh;
+                        }
+                    }
+                }
+                mid.x = best;
+            }
+            2 => {
+                let dx = a & 1;
+                let dz = (a >> 2) & 1;
+                mid.y = snap(&scan_y[(z + dz) * nx + (x + dx)], py0, py0 + h, mid.y);
+            }
+            4 => {
+                let dx = a & 1;
+                let dy = (a >> 1) & 1;
+                mid.z = snap(&scan_z[(y + dy) * nx + (x + dx)], pz0, pz0 + h, mid.z);
+            }
+            _ => {}
+        }
+        mid
+    })?;
+    out.materials = mesh.materials.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+
+
+    out.ensure_outward_winding();
+    // Two-pass damped surface-normal volume calibration to match input volume with zero topology change.
+    let target_vol = mesh.signed_volume().abs();
+    let vol_cal_gain: f64 = 0.9641;
+    let vol_cal_gain2: f64 = 0.9641;
+    if target_vol > 1e-6 {
+        let mut v_norm = vec![Vec3::ZERO; out.verts.len()];
+        for &gain in &[vol_cal_gain, vol_cal_gain2] {
+            let cur_vol = out.signed_volume().abs();
+            if cur_vol < 1e-6 || (target_vol - cur_vol).abs() / target_vol < 1e-4 {
+                break;
+            }
+            v_norm.fill(Vec3::ZERO);
+            let mut area_sum = 0.0f64;
+            for fi in 0..out.faces.len() {
+                let fa = out.face_area(fi);
+                let fn_ = out.face_normal(fi) * fa;
+                area_sum += fa;
+                for &vi in &out.faces[fi].verts {
+                    v_norm[vi] += fn_;
+                }
+            }
+            if area_sum > 1e-6 {
+                let delta = ((target_vol - cur_vol) / area_sum * gain).clamp(-h * 0.45, h * 0.45);
+                for (vi, v) in out.verts.iter_mut().enumerate() {
+                    let l = v_norm[vi].len();
+                    if l > 1e-12 {
+                        *v += (v_norm[vi] / l) * delta;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Shared Surface Nets contour of a padded inside/outside grid: manifold repair, one vertex per
+/// sign-change cell (mean of `edge_point` crossings), quads, `taubin_passes` Taubin smoothing passes. `edge_point(x, y, z,
+/// axis_bit, corner_a, midpoint)` places the crossing on that cell edge. The grid border must be outside.
+#[expect(clippy::too_many_arguments, reason = "grid dims, origin and spacing are plain scalars")]
+pub(crate) fn surface_nets(
+    inside: &mut [bool],
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    origin: Vec3,
+    h: f64,
+    op_id: u32,
+    taubin_passes: usize,
+    mut edge_point: impl FnMut(usize, usize, usize, usize, usize, Vec3) -> Vec3,
+) -> Result<PolyMesh, String> {
+    let idx3 = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
     // Eliminate all non-manifold 2x2 edge-pinch checkerboards and 2x2x2 vertex-pinches.
     // By planar graph duality on the cube Q_3, a Surface Nets cell produces a single manifold
     // disk neighborhood (0 non-manifold edges, 0 pinch vertices) iff both the inside corners
@@ -276,9 +382,7 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
     }
 
     let mut out = PolyMesh::new();
-    out.materials = mesh.materials.clone();
-    out.smooth_angle_deg = mesh.smooth_angle_deg;
-    out.weighted_normals = mesh.weighted_normals;
+
 
     // Flat O(1) cell-to-vertex table (zero HashMap allocations!)
     let mut cell_vert = vec![u32::MAX; nx * ny * nz];
@@ -330,50 +434,7 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
                 for &(a, b) in &CUBE_EDGES {
                     if ((mask >> a) & 1) != ((mask >> b) & 1) {
                         let mut mid = (corners[a] + corners[b]) * 0.5;
-                        let snap = |hits: &[f64], lo: f64, hi: f64, def: f64| -> f64 {
-                            let mut best = def;
-                            let mut best_d = h * 0.6;
-                            for &xh in hits {
-                                if xh >= lo - 1e-9 && xh <= hi + 1e-9 {
-                                    let d = (xh - def).abs();
-                                    if d < best_d {
-                                        best_d = d;
-                                        best = xh;
-                                    }
-                                }
-                            }
-                            best
-                        };
-                        match a ^ b {
-                            1 => {
-                                let dy = (a >> 1) & 1;
-                                let dz = (a >> 2) & 1;
-                                let xs = &scanlines[(z + dz) * ny + (y + dy)];
-                                let mut best = mid.x;
-                                let mut best_d = h * 0.6;
-                                for &(xh, _) in xs {
-                                    if xh >= px0 - 1e-9 && xh <= px0 + h + 1e-9 {
-                                        let d = (xh - mid.x).abs();
-                                        if d < best_d {
-                                            best_d = d;
-                                            best = xh;
-                                        }
-                                    }
-                                }
-                                mid.x = best;
-                            }
-                            2 => {
-                                let dx = a & 1;
-                                let dz = (a >> 2) & 1;
-                                mid.y = snap(&scan_y[(z + dz) * nx + (x + dx)], py0, py0 + h, mid.y);
-                            }
-                            4 => {
-                                let dx = a & 1;
-                                let dy = (a >> 1) & 1;
-                                mid.z = snap(&scan_z[(y + dy) * nx + (x + dx)], pz0, pz0 + h, mid.z);
-                            }
-                            _ => {}
-                        }
+                        mid = edge_point(x, y, z, a ^ b, a, mid);
                         sum += mid;
                         cnt += 1;
                     }
@@ -443,7 +504,6 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
     // Taubin smoothing passes (volume-preserving)
     let taubin_lambda: f64 = 0.2863;
     let taubin_mu: f64 = -0.3008;
-    let taubin_passes: usize = 2;
     let nv = out.verts.len();
     let mut nbrs: Vec<Vec<usize>> = vec![Vec::with_capacity(6); nv];
     for f in &out.faces {
@@ -466,40 +526,6 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
                 for &ni in nb { avg += prev[ni]; }
                 avg = avg / (nb.len() as f64);
                 out.verts[vi] = prev[vi] + (avg - prev[vi]) * factor;
-            }
-        }
-    }
-
-    out.ensure_outward_winding();
-    // Two-pass damped surface-normal volume calibration to match input volume with zero topology change.
-    let target_vol = mesh.signed_volume().abs();
-    let vol_cal_gain: f64 = 0.9641;
-    let vol_cal_gain2: f64 = 0.9641;
-    if target_vol > 1e-6 {
-        let mut v_norm = vec![Vec3::ZERO; out.verts.len()];
-        for &gain in &[vol_cal_gain, vol_cal_gain2] {
-            let cur_vol = out.signed_volume().abs();
-            if cur_vol < 1e-6 || (target_vol - cur_vol).abs() / target_vol < 1e-4 {
-                break;
-            }
-            v_norm.fill(Vec3::ZERO);
-            let mut area_sum = 0.0f64;
-            for fi in 0..out.faces.len() {
-                let fa = out.face_area(fi);
-                let fn_ = out.face_normal(fi) * fa;
-                area_sum += fa;
-                for &vi in &out.faces[fi].verts {
-                    v_norm[vi] += fn_;
-                }
-            }
-            if area_sum > 1e-6 {
-                let delta = ((target_vol - cur_vol) / area_sum * gain).clamp(-h * 0.45, h * 0.45);
-                for (vi, v) in out.verts.iter_mut().enumerate() {
-                    let l = v_norm[vi].len();
-                    if l > 1e-12 {
-                        *v += (v_norm[vi] / l) * delta;
-                    }
-                }
             }
         }
     }

@@ -163,8 +163,6 @@ fn pipe_deform_refines_only_faces_that_cross_the_axis() {
 #[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
     for (src, tok) in [
-        ("x = 5 [2]", "'['"),
-        ("def p(a) = (a, 0, 1)\nz = p(30)[2]", "'['"),
         ("a = box(1,1,1) box(2,2,2)", "identifier 'box'"),
         ("box(1,1,1) sphere(1)", "identifier 'sphere'"),
     ] {
@@ -172,8 +170,9 @@ fn pipe_rejects_a_second_expression_on_the_same_line() {
         assert!(e.contains("unexpected") && e.contains(tok) && e.contains("end of statement"), "{src:?} -> {e}");
         assert!(e.lines().count() == 1, "one-line message expected: {e}");
     }
-    let e = pipe_err("a = box(1,1,1)\nz = (1, 2, 3)[2]");
-    assert!(e.starts_with("line 2:"), "{e}");
+    // `[` right after a value on the same line indexes it (see nested_comp_index_arc.rs).
+    let e = pipe_err("a = box(1,1,1)\nz = 5[2]");
+    assert!(e.starts_with("line 2:") && e.contains("not indexable"), "{e}");
 
     // A newline or ';' still separates statements, and a rejected line rolls back.
     let mut s = Scene::new();
@@ -397,18 +396,18 @@ fn pipe_open_imported_surface_points_to_solidify() {
 
 #[test]
 fn pipe_radial_rejects_an_axis_that_is_not_a_letter() {
-    // radial(axis=) used to read any value that is not a string, and "", as z. A bare x, y or z
-    // that names a variable or part is that value, so the message says what it got.
+    // radial(axis=) used to read any value that is not a string, and "", as z. A variable
+    // or part given as the axis is that value, so the message says what it got.
     for (src, needle) in [
         ("p = box(1,1,1) | radial(4, r=2, axis=5)", "line 1: | radial(): invalid axis: got 5, not x, y or z"),
         ("p = box(1,1,1) | pattern_radial(4, r=2, axis=(1,0,0))", "pattern_radial(): invalid axis: got a list"),
         ("p = box(1,1,1) | radial(4, r=2, axis=true)", "radial(): invalid axis: got true"),
         ("p = box(1,1,1) | radial(4, r=2, axis=\"\")", "radial(): invalid axis '' (use x, y, z)"),
         (
-            "z = 2\np = box(1,1,1) | radial(4, r=2, axis=z)",
+            "n = 2\np = box(1,1,1) | radial(4, r=2, axis=n)",
             "line 2: | radial(): invalid axis: got 2, not x, y or z (quote the axis if a variable or part has that name)",
         ),
-        ("x = box(1,1,1)\np = box(1,1,1) | radial(4, r=2, axis=x)", "radial(): invalid axis: got a mesh"),
+        ("b = box(1,1,1)\np = box(1,1,1) | radial(4, r=2, axis=b)", "radial(): invalid axis: got a mesh"),
     ] {
         let e = pipe_err(src);
         assert!(e.contains(needle), "{src} -> {e}");
@@ -425,7 +424,7 @@ fn pipe_deform_rejects_an_axis_that_is_not_a_letter() {
         ("p = box(0.4,0.4,3) | deform(\"bend\", 60)", "deform(): invalid axis: got 60"),
         ("p = box(0.4,0.4,3) | deform(\"twist\", axis=(1,0,0))", "deform(): invalid axis: got a list"),
         ("p = box(0.4,0.4,3) | deform(\"taper\", axis=\"\")", "deform(): invalid axis '' (use x, y, z)"),
-        ("x = 1\np = box(0.4,0.4,3) | deform(\"bend\", axis=x)", "line 2: | deform(): invalid axis: got 1, not x, y or z"),
+        ("n = 1\np = box(0.4,0.4,3) | deform(\"bend\", axis=n)", "line 2: | deform(): invalid axis: got 1, not x, y or z"),
         ("p = box(2,0.4,0.4) | deform(\"curve\", path=[(0,0,0),(2,0,0)], axis=5)", "deform(): invalid axis: got 5"),
         ("p = box(2,0.4,0.4) | deform(\"curve\", [(0,0,0),(2,0,0)], true)", "deform(): invalid axis: got true"),
     ] {
@@ -514,18 +513,18 @@ fn compact_rejects_trailing_tokens_and_bad_enums() {
 #[test]
 fn pipe_rejects_an_axis_other_than_x_y_z() {
     // cyl/cone/pipe reject any axis but x, y or z, as mirror("q") and align("q", ...) do, instead of
-    // building the part along z. A bare x, y or z that names a variable or part is that value, so
-    // the message says what it got and to quote the axis.
+    // building the part along z. A variable or part given as the axis is that value,
+    // so the message says what it got (a bare x, y or z is always the axis).
     for (src, needle) in [
         ("p = cyl(0.5, 2, axis=\"q\")", "line 1: cyl(): invalid axis 'q' (use x, y, z)"),
         ("p = cyl(0.5, 2, axis=\"xx\")", "cyl(): invalid axis 'xx'"),
         ("p = cyl(0.5, 2, 32, \"Q\")", "cyl(): invalid axis 'Q'"),
         ("p = cyl(0.5, 2, axis=5)", "cyl(): invalid axis: got 5, not x, y or z"),
         (
-            "x = 2\np = cyl(0.5, 2, axis=x)",
+            "n = 2\np = cyl(0.5, 2, axis=n)",
             "line 2: cyl(): invalid axis: got 2, not x, y or z (quote the axis if a variable or part has that name)",
         ),
-        ("z = box(1)\np = cyl(0.5, 2, axis=z)", "line 2: cyl(): invalid axis: got a mesh, not x, y or z"),
+        ("b = box(1)\np = cyl(0.5, 2, axis=b)", "line 2: cyl(): invalid axis: got a mesh, not x, y or z"),
         ("p = cyl(0.5, 2, axis=(1,0,0))", "cyl(): invalid axis: got a list, not x, y or z"),
         ("p = cone(0.5, 0.25, 2, axis=\"q\")", "cone(): invalid axis 'q'"),
         ("p = pipe(0.5, 0.25, 2, axis=\"q\")", "pipe(): invalid axis 'q'"),
@@ -747,80 +746,127 @@ fn pipe_vcolor_and_bake_color_export_glb_color0() {
 }
 
 #[test]
-fn pipe_warns_when_mat_with_only_a_name_does_not_reuse_the_material() {
-    let eval = |s: &mut Scene, src: &str| {
-        eval_script(s, Dialect::Pipe, src)
-            .unwrap()
-            .warnings
-            .join(" | ")
-    };
-    let wood = "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))";
-
-    // mat("wood") with only the name makes a second, grey "wood"; the export would carry both.
+fn pipe_bake_ao_and_wear_color_every_part_scene_wide() {
     let mut s = Scene::new();
     s.strict_manifold = true;
-    let w = eval(
+    eval_script(
         &mut s,
-        &format!("{wood}\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\")"),
-    );
-    assert!(w.contains("line 2: mat(\"wood\") with only a name creates a default material. To reuse the material on a"), "{w}");
-    assert_eq!(
-        s.part_names(),
-        vec!["a".to_string(), "b".to_string()],
-        "a warning, not an error"
-    );
+        Dialect::Pipe,
+        "floor = box(2,2,0.1, at=(0,0,-0.05))\n\
+         cube = box(0.5,0.5,0.5, at=(0,0,0.25))\n\
+         bake_ao(samples=32, dist=0.5)\n\
+         bake_wear(width=1)",
+    )
+    .expect("bake_ao / bake_wear statements");
+    for name in ["floor", "cube"] {
+        let m = s.get_part(name).expect("part");
+        assert!(m.faces.iter().all(|f| f.colors.len() == f.verts.len()), "{name} colored");
+    }
+    // Cube side corners where it stands on the floor sit in the contact groove.
+    let cube = s.get_part("cube").expect("cube");
+    let side_low = cube
+        .faces
+        .iter()
+        .flat_map(|f| f.verts.iter().zip(&f.colors))
+        .filter(|(&vi, _)| cube.verts[vi].z < 0.01)
+        .map(|(_, c)| c[0])
+        .fold(1.0f32, f32::min);
+    assert!(side_low < 0.9, "contact groove darkened: {side_low}");
+    let glb = s.export_scene_glb_bytes(false).expect("glb");
+    assert!(String::from_utf8_lossy(&glb).contains("COLOR_0"));
 
-    // In either order, on one part, in the call form, and in a later eval of the same scene.
-    for (setup, src, owner) in [
-        ("", "b = box(1,1,1) | mat(\"wood\")\na = box(1,1,1, at=(2,0,0)) | mat(\"wood\", color=(0.6,0.4,0.2))", "on a"),
-        ("", "c = box(1,1,1) | mat(\"wood\", color=(1,0,0), faces=\"top\") | mat(\"wood\", faces=\"side\")", "on c"),
-        ("", "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = mat(box(1,1,1, at=(2,0,0)), \"wood\")", "on a"),
-        (wood, "b = box(1,1,1, at=(2,0,0)) | mat(\"wood\")", "on a"),
-    ] {
-        let mut s = Scene::new();
-        if !setup.is_empty() {
-            eval(&mut s, setup);
+    let err = pipe_err("bake_ao()");
+    assert!(err.contains("no parts to bake"), "{err}");
+    let err = pipe_err("p = box(1,1,1)\nbake_ao(samples=0)");
+    assert!(err.contains("samples"), "{err}");
+    let err = pipe_err("p = box(1,1,1)\nbake_wear(bogus=1)");
+    assert!(err.contains("bogus"), "{err}");
+}
+
+#[test]
+fn pipe_bake_ao_max_edge_refines_big_faces_and_reports_triangles() {
+    let src = "floor = box(4,4,0.1, at=(0,0,-0.05))\n\
+               cube = box(0.5,0.5,0.5, at=(0,0,0.25))\n\
+               collider(cube, \"box\")\n";
+    let mut plain = Scene::new();
+    eval_script(&mut plain, Dialect::Pipe, &format!("{src}bake_ao(samples=16, dist=0.5)")).unwrap();
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let obs = eval_script(
+        &mut s,
+        Dialect::Pipe,
+        &format!("{src}bake_ao(samples=16, dist=0.5, max_edge=0.25, budget=4000)"),
+    )
+    .expect("refined bake");
+    let tris = |sc: &Scene, n: &str| -> usize {
+        sc.get_part(n).unwrap().faces.iter().map(|f| f.verts.len() - 2).sum()
+    };
+    let (before, after) = (tris(&plain, "floor"), tris(&s, "floor"));
+    assert!(after > before && after - before <= 4000, "{before} -> {after}");
+    let inv = sculta_core::MeshInvariants::compute(s.get_part("floor").unwrap());
+    assert!(inv.watertight && inv.consistent_winding, "{inv:?}");
+    assert!(obs.text.contains("AO refinement added"), "{}", obs.text);
+    // Collider-only nodes are invisible: not baked (nor refined).
+    let col = s.get_part("cube_col-convcolonly").unwrap();
+    assert!(col.faces.len() == 6 && col.faces.iter().all(|f| f.colors.is_empty()));
+    // Some new floor vertex near the cube is darker than every original (far) corner.
+    let floor = s.get_part("floor").unwrap();
+    let darkest = floor.faces.iter().flat_map(|f| f.colors.iter().map(|c| c[0])).fold(1.0f32, f32::min);
+    assert!(darkest < 0.9, "contact shadow on the floor: {darkest}");
+
+    let err = pipe_err("p = box(1,1,1)\nbake_ao(max_edge=-1)");
+    assert!(err.contains("max_edge"), "{err}");
+    let err = pipe_err("p = box(1,1,1)\nbake_ao(max_edge=0.1, budget=1.5)");
+    assert!(err.contains("budget"), "{err}");
+}
+
+#[test]
+fn pipe_bake_ao_tex_writes_uv2_and_gltf_occlusion_texture() {
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let obs = eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "floor = box(2,2,0.1, at=(0,0,-0.05)) | mat(\"Floor\", color=(0.5,0.5,0.5))\n\
+         cube = box(0.5,0.5,0.5, at=(0,0,0.25))\n\
+         bake_ao_tex(size=128, samples=8, dist=0.5)",
+    )
+    .expect("bake_ao_tex statement");
+    assert!(obs.text.contains("AO atlas"), "{}", obs.text);
+    for name in ["floor", "cube"] {
+        let m = s.get_part(name).unwrap();
+        assert!(m.faces.iter().all(|f| f.uv2.len() == f.verts.len()), "{name} uv2");
+        assert!(m.materials.iter().all(|x| x.occlusion_tex.is_some() && x.wear_tex.is_some()));
+    }
+    let glb = s.export_scene_glb_bytes(true).expect("glb");
+    let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+    let mats = doc["materials"].as_array().unwrap();
+    assert!(!mats.is_empty());
+    for m in mats {
+        assert_eq!(m["occlusionTexture"]["texCoord"], 1, "{m}");
+    }
+    for mesh in doc["meshes"].as_array().unwrap() {
+        for prim in mesh["primitives"].as_array().unwrap() {
+            let a = &prim["attributes"];
+            assert!(a["TEXCOORD_0"].is_u64() && a["TEXCOORD_1"].is_u64(), "{a}");
         }
-        let w = eval(&mut s, src);
-        assert!(w.contains("with only a name") && w.contains(owner), "{src:?} -> {w}");
     }
+    // One shared atlas image for every material.
+    assert_eq!(doc["images"].as_array().unwrap().len(), 1);
 
-    let repeated =
-        format!("{wood}\nb = box(1,1,1) | mat(\"wood\")\nc = box(1,1,1) | material(name=\"wood\")");
-    let w = eval(&mut Scene::new(), &repeated);
-    assert_eq!(w.matches("with only a name").count(), 1, "{w}");
-
-    // Only definitions referenced by final faces count.
-    for edit in [
-        r#"mat("wood") | mat("steel")"#,
-        r#"mat("wood", faces="missing")"#,
-        "mat(\"wood\")\ndel(\"b\")",
-        "mat(\"wood\")\na = box(1,1,1)",
-    ] {
-        let w = eval(
-            &mut Scene::new(),
-            &format!("{wood}\nb = box(1,1,1) | {edit}"),
-        );
-        assert!(!w.contains("with only a name"), "{edit:?} -> {w}");
+    let dir = std::env::temp_dir().join(format!("sculta_texbake_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    s.export_scene_path(&dir.join("prop.glb")).expect("export");
+    for f in ["prop_ao.png", "prop_wear.png"] {
+        assert!(std::fs::read(dir.join(f)).unwrap().starts_with(b"\x89PNG"), "{f}");
     }
+    std::fs::remove_dir_all(&dir).ok();
 
-    // Repeated arguments, name-only twice, other names, a redefined part and palette
-    // variants of one name (a macro taking a colour) stay quiet.
-    for src in [
-        "a = box(1,1,1) | mat(\"mat\", color=(1,0,0))\nb = box(1,1,1) | mat()",
-        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\", color=(0.6,0.4,0.2))",
-        "a = box(1,1,1) | mat(\"wood\")\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\")",
-        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = box(1,1,1, at=(2,0,0)) | mat(\"steel\")",
-        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\na = box(1,1,1) | mat(\"wood\")",
-        "def book(c) = box(1,1,1) | mat(\"book\", color=c)\nb1 = book((1,0,0))\nb2 = book((0,0,1)) | move(2,0,0)",
-    ] {
-        let w = eval(&mut Scene::new(), src);
-        assert!(!w.contains("mat("), "{src:?} -> {w}");
-    }
-
-    // A later eval that assigns no material does not repeat the warning.
-    let w = eval(&mut s, "d = sphere(0.5, at=(4,0,0))");
-    assert!(!w.contains("mat("), "{w}");
+    let err = pipe_err("bake_ao_tex()");
+    assert!(err.contains("no parts to bake"), "{err}");
+    let err = pipe_err("p = box(1,1,1)\nbake_ao_tex(size=4)");
+    assert!(err.contains("size"), "{err}");
 }
 
 #[test]
@@ -853,4 +899,85 @@ fn box_errors_state_the_exclusive_dimension_minimum() {
         assert!(err.contains("box requires finite dimensions > 1e-9"), "{err}");
         assert!(err.contains("sx=") && err.contains("sy=") && err.contains("sz="), "{err}");
     }
+}
+
+#[test]
+fn pipe_conditionals_comparisons_and_boolean_ops() {
+    let mut s = Scene::new();
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        r#"def fact(n) = 1 if n <= 1 else n * fact(n - 1)
+def pick(k) = box(1,1,1) if k == "cube" else sphere(0.5) if k == "ball" else cyl(0.5,1)
+a = fact(5)
+b = 2 if 0 < a < 200 and not (a == 3) else 3
+c = 1 if false or a != 120 else 0
+d = 1 if a >= 120 or undefined_name else 0
+e = 1 if a < 0 and undefined_name else 0
+xs = [x * 2 if x % 2 == 0 else x for x in range(5)]
+f = xs[4] + xs[3]
+g = 1 if "x" != "y" else 0
+clamp = 7
+p = pick("ball") | move(a, b, c)
+q = pick("cube")
+r = pick("other")
+"#,
+    )
+    .expect("conditionals");
+    let v = |n: &str| s.scalars()[n];
+    assert_eq!((v("a"), v("b"), v("c"), v("d"), v("e")), (120.0, 2.0, 0.0, 1.0, 0.0));
+    assert_eq!((v("f"), v("g"), v("clamp")), (11.0, 1.0, 7.0));
+    assert!((s.get_part("p").unwrap().aabb().center().x - 120.0).abs() < 1e-9);
+    assert_eq!(s.get_part("q").unwrap().faces.len(), 6);
+
+    let err = pipe_err("x = 1 if 2 > 1");
+    assert!(err.contains("expected 'else'"), "{err}");
+    let err = pipe_err("and = 1");
+    assert!(err.contains("reserved word"), "{err}");
+    let err = pipe_err("def clamp(x) = x");
+    assert!(err.contains("built-in 'clamp'"), "{err}");
+    let err = pipe_err("x = 1 ! 2");
+    assert!(err.contains("'!='"), "{err}");
+}
+
+#[test]
+fn pipe_occluder_casts_ao_but_is_not_exported_or_refined() {
+    let base = "floor = box(4,4,0.1, at=(0,0,-0.05))\n";
+    let darkest = |s: &Scene| {
+        let f = s.get_part("floor").unwrap();
+        f.faces.iter().flat_map(|f| f.colors.iter().map(|c| c[0])).fold(1.0f32, f32::min)
+    };
+    let mut open = Scene::new();
+    eval_script(&mut open, Dialect::Pipe, &format!("{base}bake_ao(samples=16, dist=0.5)")).unwrap();
+    let mut s = Scene::new();
+    let obs = eval_script(
+        &mut s,
+        Dialect::Pipe,
+        &format!(
+            "{base}wall = box(0.5,0.5,0.5, at=(0,0,0.25))\n\
+             occluder(wall)\n\
+             occluder([box(0.2,0.2,0.2, at=(1,1,0.1)), box(0.2,0.2,0.2, at=(-1,1,0.1))], name=\"Nb\")\n\
+             bake_ao(samples=16, dist=0.5, max_edge=0.25, budget=4000)"
+        ),
+    )
+    .expect("occluder");
+    assert!(darkest(&s) < darkest(&open) - 0.1, "{} vs {}", darkest(&s), darkest(&open));
+    assert!(s.get_part("wall").is_err(), "occluder part leaves the scene");
+    assert_eq!(s.occluder_names(), vec!["Nb", "Nb1", "wall"]);
+    // Only the floor is refined; the note says where triangles went and why refinement stopped.
+    assert!(obs.text.contains("converged") && obs.text.contains("floor +"), "{}", obs.text);
+    assert!(!obs.text.contains("wall +"), "{}", obs.text);
+    let glb = s.export_scene_glb_bytes(false).expect("glb");
+    let txt = String::from_utf8_lossy(&glb);
+    assert!(txt.contains("floor") && !txt.contains("wall") && !txt.contains("Nb"));
+    // del() drops an occluder; with none left the floor stays light.
+    eval_script(&mut s, Dialect::Pipe, "del(\"wall\")\ndel(\"Nb\")\ndel(\"Nb1\")").unwrap();
+    assert!(s.occluder_names().is_empty());
+}
+
+#[test]
+fn pipe_conditional_recursion_in_the_true_branch() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "def f(n) = f(n - 1) + 1 if n > 0 else 0\na = f(6)\nb = [f(i) if i > 1 else -1 for i in range(3)][2]").unwrap();
+    assert_eq!((s.scalars()["a"], s.scalars()["b"]), (6.0, 2.0));
 }

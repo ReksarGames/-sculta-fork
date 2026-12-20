@@ -20,6 +20,9 @@ pub struct Texture {
     pub data: Arc<[u8]>,
     /// glTF sampler `[magFilter, minFilter, wrapS, wrapT]`; `0` means the field is not set.
     pub sampler: [u16; 4],
+    /// Absolute source file of an image referenced by URI instead of embedded
+    /// (`mat(..., embed=false)`); a GLB written to a file points at it relative to itself.
+    pub uri: Option<Arc<std::path::Path>>,
 }
 
 /// An immutable semantic face tag. Clones share one allocation, so copying a mesh does not copy
@@ -157,6 +160,17 @@ pub struct Material {
     /// glTF `emissiveTexture`, sampled with the faces' `uvs` (`TEXCOORD_0`).
     #[serde(skip)]
     pub emissive_tex: Option<Texture>,
+    /// glTF `occlusionTexture` (R = AO), sampled with the faces' `uv2` (`TEXCOORD_1`); set by `bake_ao_tex`.
+    #[serde(skip)]
+    pub occlusion_tex: Option<Texture>,
+    /// Edge-wear mask in the same `uv2` layout (`bake_ao_tex`); not referenced by glTF, written next
+    /// to an exported scene GLB as `<stem>_wear.png`.
+    #[serde(skip)]
+    pub wear_tex: Option<Texture>,
+    /// glTF `normalTexture` (tangent space, OpenGL +Y), sampled with the faces' `uvs`
+    /// (`TEXCOORD_0`); set by `bake_normal`.
+    #[serde(skip)]
+    pub normal_tex: Option<Texture>,
 }
 
 impl Default for Material {
@@ -173,6 +187,9 @@ impl Default for Material {
             double_sided: false,
             base_color_tex: None,
             emissive_tex: None,
+            occlusion_tex: None,
+            wear_tex: None,
+            normal_tex: None,
         }
     }
 }
@@ -493,6 +510,10 @@ pub struct Face {
     pub uvs: Vec<[f32; 2]>,
     #[serde(default)]
     pub colors: Vec<[f32; 4]>,
+    /// Second, non-overlapping UV set (lightmap style) in image coordinates (v down, as glTF):
+    /// `TEXCOORD_1`, written by `bake_ao_tex`. Empty when absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uv2: Vec<[f32; 2]>,
     #[serde(default)]
     pub surface: Option<SurfaceRef>,
 }
@@ -510,6 +531,7 @@ impl Clone for Face {
             mat_id: self.mat_id,
             uvs: if self.uvs.is_empty() { Vec::new() } else { self.uvs.clone() },
             colors: if self.colors.is_empty() { Vec::new() } else { self.colors.clone() },
+            uv2: if self.uv2.is_empty() { Vec::new() } else { self.uv2.clone() },
             surface: self.surface,
         }
     }
@@ -525,6 +547,7 @@ impl Face {
             mat_id: 0,
             uvs: Vec::new(),
             colors: Vec::new(),
+            uv2: Vec::new(),
             surface: None,
         }
     }
@@ -590,6 +613,10 @@ pub struct PolyMesh {
     /// This local lint hint is cleared when separate meshes are combined.
     #[serde(skip)]
     pub placement_count: usize,
+    /// Shells were glued by `join` (no boolean): they may touch or overlap on purpose, so shell
+    /// overlap and self-intersection checks skip this mesh.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glued: bool,
     next_lineage: LineageId,
     /// Geometry fingerprint (see [`PolyMesh::geometry_fingerprint`]) of the state in which this
     /// mesh was last proven free of self-intersections. Any later edit of `verts` or of a face's
@@ -659,6 +686,7 @@ impl PolyMesh {
             render_meta: None,
             surfaces: Vec::new(),
             placement_count: 1,
+            glued: false,
             next_lineage: 1,
             si_cert: None,
             manifold_cert: None,

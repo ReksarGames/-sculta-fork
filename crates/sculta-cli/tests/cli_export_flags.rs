@@ -159,3 +159,19 @@ fn unsupported_later_format_preserves_existing_output() {
     }
     std::fs::remove_file(saved).expect("remove fixture");
 }
+
+#[test]
+fn render_part_frames_a_close_up() {
+    let png = std::env::temp_dir().join(format!("sculta_cli_focus_{}.png", std::process::id()));
+    let (code, err) = run_sculta(
+        &["render", "--part", "b", "--view", "-40,25", "--zoom", "2", "--size", "96", "--out", png.to_str().unwrap(), "-"],
+        "a = box(1, 1, 1)\nb = sphere(0.1, at=(0.6, 0, 0.6))\n",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("only the last part"), "{err}");
+    let bytes = std::fs::read(&png).expect("png written");
+    let _ = std::fs::remove_file(&png);
+    assert_eq!(&bytes[1..4], b"PNG");
+    let (code, err) = run_sculta(&["render", "--part", "b", "--zoom", "0", "--out", "x.png", "-"], "b = box(1,1,1)\n");
+    assert_eq!(code, 2, "{err}");
+}

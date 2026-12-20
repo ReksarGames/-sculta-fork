@@ -182,6 +182,10 @@ b = box(x, 1, 1, at=(0, 10, 0))
         let err = eval_script(&mut s_err, Dialect::Pipe, &format!("def {builtin}(x) = x")).unwrap_err();
         assert!(err.contains("cannot redefine built-in"), "builtin={builtin}, err={err}");
     }
+    for builtin in ["flat", "move", "smooth", "box"] {
+        let err = eval_script(&mut s_err, Dialect::Pipe, &format!("def {builtin}(x) = x")).unwrap_err();
+        assert!(err.contains(&format!("'my_{builtin}'")), "builtin={builtin}, err={err}");
+    }
 
     // Reject unknown kwargs, non-default after default, duplicate param
     let err_kw = eval_script(&mut s_err, Dialect::Pipe, "def f(a=1) = box(a,1,1)\np = f(b=2)").unwrap_err();
@@ -949,4 +953,56 @@ fn test_load_warns_about_dropped_glb_features() {
         "{}",
         obs.text
     );
+}
+
+#[test]
+fn tube_smooth_resamples_an_s_hose_through_its_points_and_stays_watertight() {
+    let hose = "pts = [(0,0,0), (0.3,0,0.05), (0.35,0.25,0.1), (0.05,0.3,0.15), (0.05,0.55,0.2), (0.4,0.6,0.2)]";
+    let (s, obs) = eval_strict(&format!("{hose}\nraw = tube(pts, r=0.03)\nh = tube(pts, r=0.03, segs=16, smooth=8)"));
+    let raw = s.get_part("raw").unwrap();
+    let h = s.get_part("h").unwrap();
+    let inv = MeshInvariants::compute(h);
+    assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
+    assert!(!has_self_intersections(h));
+    assert!(h.faces.len() > raw.faces.len() * 4, "smooth must add rings");
+    assert!(!obs.text.contains("fold"), "{}", obs.text);
+
+    // smooth=0 is the old straight sweep; a tight bend warns but stays manifold.
+    let (s0, _) = eval_strict(&format!("{hose}\na = tube(pts, r=0.03)\nb = tube(pts, r=0.03, smooth=0)"));
+    assert_eq!(s0.get_part("a").unwrap().faces.len(), s0.get_part("b").unwrap().faces.len());
+    let (st, obs_t) = eval_strict("t = tube([(0,0,0), (0.3,0,0), (0.3,0.09,0), (0,0.09,0)], r=0.04, smooth=8)");
+    let inv_t = MeshInvariants::compute(st.get_part("t").unwrap());
+    assert!(inv_t.watertight && inv_t.non_manifold_edges == 0);
+    assert!(obs_t.text.contains("smooth lowered to"), "{}", obs_t.text);
+
+    // Huge N is clamped with a warning; closed loops wrap.
+    let (sc, obs_c) = eval_strict("c = tube([(0,0,0), (1,0,0), (1,1,0), (0,1,0)], r=0.05, closed=true, smooth=500)");
+    assert!(obs_c.text.contains("smooth=500 clamped to 32"), "{}", obs_c.text);
+    assert!(MeshInvariants::compute(sc.get_part("c").unwrap()).watertight);
+}
+
+#[test]
+fn round_primitive_segment_counts_keep_defaults_and_take_segs_and_rings() {
+    let faces = |s: &Scene, n: &str| s.get_part(n).unwrap().faces.len();
+    let (s, obs) = eval_strict(
+        "t = tube([(0,0,0), (1,0,0), (1,1,0)], r=0.05)\n\
+         t12 = tube([(0,0,0), (1,0,0), (1,1,0)], r=0.05, segs=12)\n\
+         t6 = tube([(0,0,0), (1,0,0), (1,1,0)], r=0.05, segs=6)\n\
+         a = arc_tube(center=(0,0,0), rx=1, r=0.1)\n\
+         a12 = arc_tube(center=(0,0,0), rx=1, r=0.1, segs=16, rings=12)\n\
+         a6 = arc_tube(center=(0,0,0), rx=1, r=0.1, rings=6)\n\
+         a99 = arc_tube(center=(0,0,0), rx=1, r=0.1, rings=99)",
+    );
+    assert_eq!(faces(&s, "t"), faces(&s, "t12"));
+    assert!(faces(&s, "t6") < faces(&s, "t"));
+    assert_eq!(faces(&s, "a"), faces(&s, "a12"));
+    assert!(faces(&s, "a6") < faces(&s, "a"));
+    for n in ["t6", "a6", "a99"] {
+        assert!(MeshInvariants::compute(s.get_part(n).unwrap()).watertight, "{n}");
+    }
+    assert!(obs.text.contains("rings"), "clamp must warn: {}", obs.text);
+    let spec = sculta_lang::SPEC_PIPE;
+    for needle in ["tube([(x,y,z),...],r=,segs=12", "rings=12)", "pipe(ro,ri,h,segs=32)", "keeps original"] {
+        assert!(spec.contains(needle), "{needle}");
+    }
 }

@@ -609,6 +609,65 @@ pub fn make_revolve_with_warning(
     Ok((m, warning))
 }
 
+/// Resample a polyline with a centripetal Catmull-Rom spline through every given point, adding
+/// `samples` points inside each segment (open paths keep both endpoints; closed paths wrap).
+/// Repeated consecutive points are dropped first so knot spacing never collapses to zero.
+pub fn catmull_rom_path(points: &[Vec3], samples: usize, closed: bool) -> Vec<Vec3> {
+    let mut pts: Vec<Vec3> = Vec::with_capacity(points.len());
+    for &p in points {
+        if pts.last().is_none_or(|q: &Vec3| (p - *q).len_sq() > 1e-18) {
+            pts.push(p);
+        }
+    }
+    if pts.len() >= 3 && (pts[0] - pts[pts.len() - 1]).len_sq() <= 1e-18 {
+        // A path returning to its start is a loop (make_tube treats it the same way).
+        pts.pop();
+        let mut out = catmull_rom_path(&pts, samples, true);
+        out.push(out[0]); // keep the explicit return so callers still see a loop
+        return out;
+    }
+    let n = pts.len();
+    if samples == 0 || n < 2 || (closed && n < 3) {
+        return pts;
+    }
+    // Neighbour of index i (may be -1 or n): wraps when closed, mirrors the end segment when open.
+    let at = |i: isize| -> Vec3 {
+        if closed {
+            pts[i.rem_euclid(n as isize) as usize]
+        } else if i < 0 {
+            pts[0] * 2.0 - pts[1]
+        } else if i as usize >= n {
+            pts[n - 1] * 2.0 - pts[n - 2]
+        } else {
+            pts[i as usize]
+        }
+    };
+    let seg_count = if closed { n } else { n - 1 };
+    let mut out = Vec::with_capacity(seg_count * (samples + 1) + 1);
+    for i in 0..seg_count as isize {
+        let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+        // Centripetal knots (Barry-Goldman): t_{k+1} = t_k + |P_{k+1} - P_k|^0.5.
+        let t0 = 0.0;
+        let t1 = t0 + (p1 - p0).len().sqrt().max(1e-9);
+        let t2 = t1 + (p2 - p1).len().sqrt().max(1e-9);
+        let t3 = t2 + (p3 - p2).len().sqrt().max(1e-9);
+        out.push(p1);
+        for s in 1..=samples {
+            let t = t1 + (t2 - t1) * (s as f64) / ((samples + 1) as f64);
+            let a1 = p0 * ((t1 - t) / (t1 - t0)) + p1 * ((t - t0) / (t1 - t0));
+            let a2 = p1 * ((t2 - t) / (t2 - t1)) + p2 * ((t - t1) / (t2 - t1));
+            let a3 = p2 * ((t3 - t) / (t3 - t2)) + p3 * ((t - t2) / (t3 - t2));
+            let b1 = a1 * ((t2 - t) / (t2 - t0)) + a2 * ((t - t0) / (t2 - t0));
+            let b2 = a2 * ((t3 - t) / (t3 - t1)) + a3 * ((t - t1) / (t3 - t1));
+            out.push(b1 * ((t2 - t) / (t2 - t1)) + b2 * ((t - t1) / (t2 - t1)));
+        }
+    }
+    if !closed {
+        out.push(pts[n - 1]);
+    }
+    out
+}
+
 /// Sweep a circular tube along a 3D polyline using twist-free parallel transport frames and miter
 /// joints (see `add_sweep_rings`).
 pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, op_id: u32) -> Result<PolyMesh, String> {
@@ -655,7 +714,7 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
         })
         .collect();
     let mut m = PolyMesh::new();
-    let rings = add_sweep_rings(&mut m, points, closed, Vec3::Y, "tube", &|_| circle.clone())?;
+    let rings = add_sweep_rings(&mut m, points, closed, Vec3::Y, false, "tube", &|_| circle.clone())?;
 
     let seg_count = if closed { n } else { n - 1 };
     let mut seg_face_ranges: Vec<(usize, usize, Vec3, Vec3)> = Vec::with_capacity(seg_count);
@@ -1547,7 +1606,7 @@ pub fn make_sweep(
 
     let n = path.len();
     let mut m = PolyMesh::new();
-    let rings = add_sweep_rings(&mut m, path, closed, Vec3::Z, "sweep", &|_| prof.clone())?;
+    let rings = add_sweep_rings(&mut m, path, closed, Vec3::Z, false, "sweep", &|_| prof.clone())?;
 
     let seg_count = if closed { n } else { n - 1 };
     for i in 0..seg_count {
@@ -1872,6 +1931,10 @@ const MIN_MITER_COS: f64 = 1e-6;
 /// up to the joint and meet in the same ring, which is stretched by 1 / cos(turn / 2) across the
 /// bend.
 ///
+/// `follow_up` re-aims every segment's frame at `up` (normal = `direction x up`) instead of turning
+/// the previous one, so a non-round section keeps one side toward `up` on a 3D path; a segment
+/// within about 2.5 degrees of `up` keeps the turned frame.
+///
 /// Errors name what cannot be built instead of returning a folded solid: a duplicate point, a turn
 /// that doubles back (it has no miter plane), and a segment too short for the miters at its ends.
 pub(crate) fn add_sweep_rings(
@@ -1879,6 +1942,7 @@ pub(crate) fn add_sweep_rings(
     path: &[Vec3],
     closed: bool,
     up: Vec3,
+    follow_up: bool,
     what: &str,
     section: &dyn Fn(usize) -> Vec<(f64, f64)>,
 ) -> Result<Vec<Vec<usize>>, String> {
@@ -1909,14 +1973,19 @@ pub(crate) fn add_sweep_rings(
         seed.cross(Vec3::X).normalized()
     };
     normal = turn(normal, seed, dirs[0]).unwrap_or(normal);
+    let aim = |normal: Vec3, d: Vec3| {
+        if follow_up && d.dot(up).abs() < 0.999 { d.cross(up).normalized() } else { normal }
+    };
+    normal = aim(normal, dirs[0]);
     let mut binormal = dirs[0].cross(normal).normalized();
     let mut frames = Vec::with_capacity(seg_count);
     frames.push((normal, binormal));
     for k in 1..seg_count {
         if let Some(turned) = turn(normal, dirs[k - 1], dirs[k]) {
             normal = turned;
-            binormal = dirs[k].cross(normal).normalized();
         }
+        normal = aim(normal, dirs[k]);
+        binormal = dirs[k].cross(normal).normalized();
         frames.push((normal, binormal));
     }
 

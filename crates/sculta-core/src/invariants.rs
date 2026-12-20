@@ -595,6 +595,10 @@ pub struct LintOptions {
     /// (default `None`). Useful on `mm`/`in` parts where the physical clearance of interest is a
     /// fixed fraction of a millimetre.
     pub contact_tolerance: Option<f64>,
+    /// Interpenetration depth in model units still reported as INFO `SEATED` instead of WARN
+    /// `PART_INTERSECTION` (a keypad sunk into a door). `None` = 3 mm in the scene unit; `0` disables.
+    #[serde(default)]
+    pub seat_tolerance: Option<f64>,
     /// Emit `DISJOINT` pairs in the contact graph (default `false`: only mating/interfering pairs
     /// are listed).
     pub report_disjoint: bool,
@@ -618,6 +622,7 @@ impl LintOptions {
                 degen_ratio_max: 0.005,
                 grazing_ratio: 5e-4,
                 contact_tolerance: None,
+                seat_tolerance: None,
                 report_disjoint: false,
                 include_raw_box: false,
                 include_consumed_helpers: false,
@@ -629,6 +634,7 @@ impl LintOptions {
                 degen_ratio_max: 0.005,
                 grazing_ratio: 5e-4,
                 contact_tolerance: None,
+                seat_tolerance: None,
                 report_disjoint: false,
                 include_raw_box: false,
                 include_consumed_helpers: false,
@@ -646,6 +652,7 @@ impl Default for LintOptions {
             degen_ratio_max: 0.005,
             grazing_ratio: 3e-4,
             contact_tolerance: None,
+            seat_tolerance: None,
             report_disjoint: false,
             include_raw_box: false,
             include_consumed_helpers: false,
@@ -738,16 +745,18 @@ pub fn lint_part_invariants(
     opts: LintOptions,
     out: &mut Vec<LintFinding>,
 ) {
-    lint_part(name, inv, 1, || 0, total_parts, opts, out);
+    lint_part(name, inv, 1, || 0, String::new, total_parts, opts, out);
 }
 
 /// [`lint_part_invariants`], where `sealed_cavities` of `inv.components` are the inner boundary
 /// of a void sealed inside the part's own material and so are not floating shells.
+#[expect(clippy::too_many_arguments, reason = "two lazy shell callbacks keep the cheap path cheap")]
 pub(crate) fn lint_part(
     name: &str,
     inv: &MeshInvariants,
     placement_count: usize,
     sealed_cavities: impl FnOnce() -> usize,
+    shell_detail: impl FnOnce() -> String,
     total_parts: usize,
     opts: LintOptions,
     out: &mut Vec<LintFinding>,
@@ -783,7 +792,8 @@ pub(crate) fn lint_part(
             code: "FLOATING_SHELL".into(),
             part: name.into(),
             message: format!(
-                "{bodies} disconnected shells in one part (overlap/union or split into named parts)"
+                "{bodies} disconnected shells in one part (overlap/union or split into named parts){}",
+                shell_detail()
             ),
         });
     }

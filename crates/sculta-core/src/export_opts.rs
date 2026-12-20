@@ -23,6 +23,10 @@ pub struct ExportSettings {
     /// Auto-smooth angle in degrees for parts still on the built-in default; `Some(0.0)` makes
     /// them flat. `None` keeps the built-in default.
     pub smooth_deg: Option<f64>,
+    /// `axes("y_up")`: the script's coordinates are Y-up (glTF/Godot: +Y up, front faces +Z).
+    /// glTF is written as authored, `base` pivots use the lowest Y, and the look renderer turns
+    /// the scene so its views match. `false` = Sculta's Z-up (default).
+    pub y_up: bool,
 }
 
 /// Options for the glTF 2.0 writers.
@@ -79,7 +83,21 @@ pub fn effective_smoothing(mesh: &PolyMesh, settings: &ExportSettings) -> (Optio
 
 /// Pivot used at export (the part's own `| pivot(...)`, else the scene default), in model units.
 pub fn effective_pivot(mesh: &PolyMesh, settings: &ExportSettings) -> Vec3 {
-    mesh.pivot.unwrap_or(settings.pivot).resolve(mesh)
+    resolve_pivot(mesh.pivot.unwrap_or(settings.pivot), settings, || mesh.aabb())
+}
+
+/// [`Pivot::resolve_bounds`] with the scene's up axis: in Y-up scenes `base` is the bottom
+/// centre along Y.
+pub(crate) fn resolve_pivot(p: Pivot, settings: &ExportSettings, bounds: impl FnOnce() -> crate::math::Aabb) -> Vec3 {
+    if !(settings.y_up && p == Pivot::Base) {
+        return p.resolve_bounds(bounds);
+    }
+    let bb = bounds();
+    if !bb.is_valid() {
+        return Vec3::ZERO;
+    }
+    let c = (bb.min + bb.max) * 0.5;
+    Vec3::new(c.x, bb.min.y, c.z)
 }
 
 /// The mesh to write for a part and where its node goes: geometry moved so the pivot sits at the

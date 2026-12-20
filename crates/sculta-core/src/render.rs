@@ -15,6 +15,9 @@ use std::path::Path;
 
 mod blend;
 mod camera;
+mod font;
+pub mod look;
+pub mod png_decode;
 pub use camera::Camera;
 use camera::Frame;
 
@@ -1130,6 +1133,54 @@ fn render_views_to_png(
     render_framebuffer(mesh, size, size, views, options, None)
 }
 
+/// Parse a focus view: `"az,el"` in degrees or a named view (`front`, `back`, `left`, `right`,
+/// `top`, `iso`/`quad`). Azimuth 0 looks from -Y (front), +90 from +X (right); elevation up.
+pub fn parse_focus_view(view: &str) -> Result<(f64, f64), String> {
+    let v = view.trim().to_ascii_lowercase();
+    Ok(match v.as_str() {
+        "front" | "f" => (0.0, 0.0),
+        "back" | "b" => (180.0, 0.0),
+        "right" | "r" => (90.0, 0.0),
+        "left" | "l" => (-90.0, 0.0),
+        "top" | "t" => (0.0, 89.0),
+        "iso" | "hero" | "quad" | "all" | "" => (40.0, 28.0),
+        _ => {
+            let parts: Vec<f64> = v.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>()
+                .map_err(|_| format!("focus view '{view}': expected \"az,el\" degrees or front|back|left|right|top|iso"))?;
+            match parts[..] {
+                [az, el] if az.is_finite() && el.is_finite() => (az, el.clamp(-89.0, 89.0)),
+                _ => return Err(format!("focus view '{view}': expected \"az,el\" degrees")),
+            }
+        }
+    })
+}
+
+/// Perspective close-up camera (30 deg) that fits `focus`'s bounding sphere, `zoom` times closer.
+pub fn focus_camera(focus: &crate::math::Aabb, az_deg: f64, el_deg: f64, zoom: f64, size: usize) -> Result<Camera, String> {
+    if !focus.is_valid() {
+        return Err("focus: empty part".into());
+    }
+    if !(zoom.is_finite() && zoom > 0.0) {
+        return Err(format!("focus: zoom must be > 0 (got {zoom})"));
+    }
+    let fov: f64 = 30.0;
+    let r = (focus.size().len() * 0.5).max(1e-4);
+    let dist = r / (fov.to_radians() * 0.5).sin() / zoom;
+    let (az, el) = (az_deg.to_radians(), el_deg.to_radians());
+    let dir = Vec3::new(az.sin() * el.cos(), -az.cos() * el.cos(), el.sin());
+    let c = focus.center();
+    let size = size.clamp(64, 2048);
+    Ok(Camera {
+        eye: (c + dir * dist).to_array(),
+        target: c.to_array(),
+        up: if el_deg.abs() > 85.0 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] },
+        width: size,
+        height: size,
+        ortho_height: None,
+        fov_y_degrees: Some(fov),
+    })
+}
+
 /// Render one explicitly framed view. The camera's vertical span or field of
 /// view stays fixed when the aspect ratio changes.
 pub fn render_camera_png_bytes(mesh: &PolyMesh, camera: &Camera) -> Result<Vec<u8>, String> {
@@ -1205,7 +1256,15 @@ fn render_framebuffer(
         if has_colors {
             let inv_n = 1.0 / (f.colors.len() as f32);
             let avg_a = f.colors.iter().map(|c| c[3].clamp(0.0, 1.0) * inv_n).sum::<f32>();
-            alpha = if has_mat { (alpha * avg_a).clamp(0.0, 1.0) } else { avg_a };
+            // glTF: COLOR_0.a only matters for a blended material; an opaque one keeps it as data
+            // (e.g. the `bake_wear` mask), so the preview must not turn it into transparency.
+            alpha = if !has_mat {
+                avg_a
+            } else if alpha < 1.0 {
+                (alpha * avg_a).clamp(0.0, 1.0)
+            } else {
+                alpha
+            };
         }
         // Vertex colours tint the material at each corner (or replace the default colour).
         let corner_rgb = |ci: usize| {
@@ -1960,6 +2019,12 @@ impl BitWriter {
         }
         self.out
     }
+}
+
+/// 8-bit RGB PNG of a `w × h` image (row-major `rgb`, 3 bytes per pixel), e.g. baked textures.
+pub(crate) fn encode_png_rgb(w: usize, h: usize, rgb: Vec<u8>) -> Vec<u8> {
+    debug_assert_eq!(rgb.len(), w * h * 3);
+    encode_png(&Framebuffer { w, h, rgb, alpha: Vec::new(), zbuf: Vec::new() })
 }
 
 /// Zero-dependency pure-Rust L1-streaming PNG encoder (2-row ring buffer = ~3 KB instead of 786 KB!).

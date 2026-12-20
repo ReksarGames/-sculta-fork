@@ -29,6 +29,10 @@ pub enum FaceSelector {
     MinY,
     CoordGt { axis: char, val: f64 },
     CoordLt { axis: char, val: f64 },
+    /// Face centroid inside the axis-aligned box `min..=max`.
+    InBox { min: Vec3, max: Vec3 },
+    /// Face material name (`materials[mat_id].name`).
+    Material(String),
     And(Box<FaceSelector>, Box<FaceSelector>),
     Or(Box<FaceSelector>, Box<FaceSelector>),
     Not(Box<FaceSelector>),
@@ -50,14 +54,64 @@ pub enum EdgeSelector {
     Boundary,
     OnFaces(FaceSelector),
     Between(FaceSelector, FaceSelector),
+    /// Both edge endpoints inside the axis-aligned box `min..=max`.
+    InBox { min: Vec3, max: Vec3 },
     And(Box<EdgeSelector>, Box<EdgeSelector>),
     Or(Box<EdgeSelector>, Box<EdgeSelector>),
     Not(Box<EdgeSelector>),
 }
 
+/// `box:x0 y0 z0 x1 y1 z1` → sorted (min, max) corners.
+fn parse_box(rest: &str) -> Result<(Vec3, Vec3), String> {
+    let v: Vec<f64> = rest
+        .split_whitespace()
+        .map(|t| t.parse::<f64>().map_err(|e| format!("box selector: {e}")))
+        .collect::<Result<_, _>>()?;
+    if v.len() != 6 {
+        return Err(format!("box selector needs 6 numbers 'box:x0 y0 z0 x1 y1 z1', got '{rest}'"));
+    }
+    Ok((
+        Vec3::new(v[0].min(v[3]), v[1].min(v[4]), v[2].min(v[5])),
+        Vec3::new(v[0].max(v[3]), v[1].max(v[4]), v[2].max(v[5])),
+    ))
+}
+
+fn in_box(p: Vec3, min: Vec3, max: Vec3) -> bool {
+    const E: f64 = 1e-9;
+    p.x >= min.x - E && p.x <= max.x + E && p.y >= min.y - E && p.y <= max.y + E && p.z >= min.z - E && p.z <= max.z + E
+}
+
+/// Split `a&b&c` into an `And` chain; `None` when there is no top-level `&`.
+fn parse_and<T>(s: &str, one: impl Fn(&str) -> Result<T, String>, and: impl Fn(T, T) -> T) -> Option<Result<T, String>> {
+    if !s.contains('&') {
+        return None;
+    }
+    Some(s.split('&').map(&one).reduce(|a, b| Ok(and(a?, b?))).expect("split yields at least one item"))
+}
+
 impl FaceSelector {
     pub fn parse_simple(s: &str) -> Result<Self, String> {
         let s = s.trim();
+        if let Some(r) = parse_and(s, Self::parse_simple, |a, b| Self::And(Box::new(a), Box::new(b))) {
+            return r;
+        }
+        if let Some(rest) = s.strip_prefix("box:") {
+            let (min, max) = parse_box(rest)?;
+            return Ok(Self::InBox { min, max });
+        }
+        if let Some(rest) = s.strip_prefix("facing:") {
+            let v: Vec<f64> = rest
+                .split_whitespace()
+                .map(|t| t.parse::<f64>().map_err(|e| format!("facing selector: {e}")))
+                .collect::<Result<_, _>>()?;
+            if v.len() != 4 || Vec3::new(v[0], v[1], v[2]).len() < 1e-12 {
+                return Err(format!("facing selector needs 'facing:x y z deg' with a non-zero direction, got '{rest}'"));
+            }
+            return Ok(Self::Normal { dir: Vec3::new(v[0], v[1], v[2]), tol_deg: v[3] });
+        }
+        if let Some(name) = s.strip_prefix("mat:") {
+            return Ok(Self::Material(name.trim().to_string()));
+        }
         match s.to_lowercase().as_str() {
             "all" | "*" => Ok(Self::All),
             "top" | "+z" => Ok(Self::Top),
@@ -161,6 +215,11 @@ impl FaceSelector {
                     _ => c.z < *val,
                 }
             }
+            Self::InBox { min, max } => in_box(mesh.face_centroid(fi), *min, *max),
+            Self::Material(name) => mesh
+                .materials
+                .get(mesh.faces[fi].mat_id as usize)
+                .is_some_and(|m| m.name == *name),
             Self::And(a, b) => {
                 a.matches(mesh, fi, bmin, bmax, eps) && b.matches(mesh, fi, bmin, bmax, eps)
             }
@@ -175,6 +234,19 @@ impl FaceSelector {
 impl EdgeSelector {
     pub fn parse_simple(s: &str) -> Result<Self, String> {
         let s = s.trim();
+        // `between:a,b` keeps its own face-level `&`; everything else splits into edge And.
+        if !s.starts_with("between") {
+            if let Some(r) = parse_and(s, Self::parse_simple, |a, b| Self::And(Box::new(a), Box::new(b))) {
+                return r;
+            }
+        }
+        if let Some(rest) = s.strip_prefix("box:") {
+            let (min, max) = parse_box(rest)?;
+            return Ok(Self::InBox { min, max });
+        }
+        if s.starts_with("facing:") || s.starts_with("mat:") {
+            return Ok(Self::OnFaces(FaceSelector::parse_simple(s)?));
+        }
         match s.to_lowercase().as_str() {
             "all" | "*" => Ok(Self::All),
             "vertical" | "vert" => Ok(Self::Vertical),
@@ -221,7 +293,7 @@ impl EdgeSelector {
                     Ok(Self::OnFaces(FaceSelector::parse_simple(inner)?))
                 } else {
                     Err(format!(
-                        "unknown edge selector '{s}' (valid: all, vertical, horizontal, top_rim, bottom_rim, outer_rim, sharp, sharp:<deg>, seam, between:<a>,<b>, on:<face>, boundary)"
+                        "unknown edge selector '{s}' (valid: all, vertical, horizontal, top_rim, bottom_rim, outer_rim, sharp, sharp:<deg>, seam, between:<a>,<b>, on:<face>, boundary, box:x0 y0 z0 x1 y1 z1, facing:x y z deg, mat:<name>, a&b)"
                     ))
                 }
             }
@@ -348,6 +420,12 @@ impl EdgeSelector {
                     false
                 }
             }
+            Self::InBox { min, max } => {
+                in_box(pu, *min, *max)
+                    && in_box(pv, *min, *max)
+                    && (faces.len() != 2
+                        || mesh.dihedral_angle(faces[0], faces[1]).to_degrees() >= 2.0)
+            }
             Self::And(a, b) => {
                 a.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op)
                     && b.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op)
@@ -358,5 +436,39 @@ impl EdgeSelector {
             }
             Self::Not(a) => !a.matches(mesh, u, v, faces, bmin, bmax, eps, seam_op),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::make_box;
+
+    #[test]
+    fn box_facing_material_and_intersection() {
+        let mut m = make_box(2.0, 2.0, 2.0, 1); // centred at origin
+        assert_eq!(FaceSelector::parse_simple("box:-2 -2 0.5 2 2 2").unwrap().select(&m).len(), 1);
+        assert_eq!(FaceSelector::parse_simple("facing:0 -1 0 30").unwrap().select(&m).len(), 1);
+        // a 60 deg cone around (0,-1,1) catches front and top only
+        assert_eq!(FaceSelector::parse_simple("facing:0 -1 1 50").unwrap().select(&m).len(), 2);
+        let both = FaceSelector::parse_simple("facing:0 -1 1 50&box:-2 -2 0.5 2 2 2").unwrap();
+        assert_eq!(both.select(&m).len(), 1);
+        let top = FaceSelector::parse_simple("top").unwrap();
+        m.assign_material_selector(crate::Material { name: "Lid".into(), ..Default::default() }, &top);
+        assert_eq!(FaceSelector::parse_simple("mat:Lid").unwrap().select(&m).len(), 1);
+        assert_eq!(FaceSelector::parse_simple("mat:Nope").unwrap().select(&m).len(), 0);
+        assert!(FaceSelector::parse_simple("box:1 2 3").is_err());
+        assert!(FaceSelector::parse_simple("facing:0 0 0 30").is_err());
+    }
+
+    #[test]
+    fn edge_box_and_intersection() {
+        let m = make_box(2.0, 2.0, 2.0, 1);
+        // 4 top rim edges lie in the z>=0.9 slab
+        assert_eq!(EdgeSelector::parse_simple("box:-2 -2 0.9 2 2 2").unwrap().select(&m).len(), 4);
+        // edges of the front face: 4; with the slab: 1
+        assert_eq!(EdgeSelector::parse_simple("facing:0 -1 0 10").unwrap().select(&m).len(), 4);
+        assert_eq!(EdgeSelector::parse_simple("facing:0 -1 0 10&box:-2 -2 0.9 2 2 2").unwrap().select(&m).len(), 1);
+        assert!(EdgeSelector::parse_simple("between:top,sides").is_ok());
     }
 }

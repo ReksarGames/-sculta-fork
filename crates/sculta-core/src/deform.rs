@@ -36,21 +36,28 @@ pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u3
         'y' | 'Y' => sz.y,
         _ => sz.z,
     };
-    let target_len = (axis_len / (steps as f64)).max(1e-4);
+    refine_to_edge_len(mesh, (axis_len / (steps as f64)).max(1e-4), op_id)
+}
 
-    // Triangulate first so midpoint splits never create T-junctions across shared edges
+/// Triangulate, then split only the edges longer than `target_len` at their midpoints (shared, so
+/// the mesh stays watertight; a triangle with 1/2/3 split edges becomes 2/3/4), repeating until no
+/// edge is longer, for at most 8 passes or until the next pass would pass 40,000 triangles. A thin
+/// plate gets cuts along its long sides only.
+pub fn refine_to_edge_len(mesh: &PolyMesh, target_len: f64, op_id: u32) -> PolyMesh {
     let mut cur = triangulate_for_deform(mesh, op_id);
-
-    // Up to 4 uniform midpoint-refinement passes until longest edge <= target_len (capped at 40k tris)
-    for _pass in 0..4 {
-        let mut max_e = 0.0f64;
-        for f in &cur.faces {
-            if f.verts.len() != 3 { continue; }
-            for &(a, b) in &[(f.verts[0], f.verts[1]), (f.verts[1], f.verts[2]), (f.verts[2], f.verts[0])] {
-                max_e = max_e.max((cur.verts[a] - cur.verts[b]).len());
-            }
-        }
-        if max_e <= target_len * 1.15 || cur.faces.len() * 4 > 40_000 {
+    let long = |m: &PolyMesh, a: usize, b: usize| (m.verts[a] - m.verts[b]).len() > target_len;
+    for _pass in 0..8 {
+        let marks: Vec<[bool; 3]> = cur
+            .faces
+            .iter()
+            .map(|f| {
+                let v = &f.verts;
+                if v.len() != 3 { return [false; 3]; }
+                [long(&cur, v[0], v[1]), long(&cur, v[1], v[2]), long(&cur, v[2], v[0])]
+            })
+            .collect();
+        let added: usize = marks.iter().map(|m| m.iter().filter(|&&x| x).count()).sum();
+        if added == 0 || cur.faces.len() + added > 40_000 {
             break;
         }
         let mut next = PolyMesh::new();
@@ -59,23 +66,51 @@ pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u3
         next.smooth_angle_deg = cur.smooth_angle_deg;
         next.weighted_normals = cur.weighted_normals;
         next.pivot = cur.pivot;
-        let mut mid_cache: HashMap<(usize, usize), usize> = HashMap::with_capacity(cur.faces.len() * 2);
+        let mut mid_cache: HashMap<(usize, usize), usize> = HashMap::with_capacity(added);
         let mut get_mid = |a: usize, b: usize, verts: &mut Vec<Vec3>| -> usize {
-            let k = edge_key(a, b);
-            *mid_cache.entry(k).or_insert_with(|| {
-                let p = (verts[a] + verts[b]) * 0.5;
-                let id = verts.len();
-                verts.push(p);
-                id
+            *mid_cache.entry(edge_key(a, b)).or_insert_with(|| {
+                verts.push((verts[a] + verts[b]) * 0.5);
+                verts.len() - 1
             })
         };
-        for f in &cur.faces {
-            if f.verts.len() != 3 { continue; }
-            let (a, b, c) = (f.verts[0], f.verts[1], f.verts[2]);
-            let ab = get_mid(a, b, &mut next.verts);
-            let bc = get_mid(b, c, &mut next.verts);
-            let ca = get_mid(c, a, &mut next.verts);
-            for t in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
+        for (f, m) in cur.faces.iter().zip(&marks) {
+            let v = &f.verts;
+            let mut out: SmallVec<[[usize; 3]; 4]> = SmallVec::new();
+            if v.len() != 3 {
+                continue;
+            }
+            match m.iter().filter(|&&x| x).count() {
+                0 => out.push([v[0], v[1], v[2]]),
+                3 => {
+                    let (a, b, c) = (v[0], v[1], v[2]);
+                    let ab = get_mid(a, b, &mut next.verts);
+                    let bc = get_mid(b, c, &mut next.verts);
+                    let ca = get_mid(c, a, &mut next.verts);
+                    out.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                }
+                1 => {
+                    // Rotate so the split edge is (a, b).
+                    let k = m.iter().position(|&x| x).unwrap_or(0);
+                    let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
+                    let ab = get_mid(a, b, &mut next.verts);
+                    out.extend([[a, ab, c], [ab, b, c]]);
+                }
+                _ => {
+                    // Rotate so the kept edge is (c, a): split (a, b) and (b, c).
+                    let k = (m.iter().position(|&x| !x).unwrap_or(0) + 1) % 3;
+                    let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3]);
+                    let ab = get_mid(a, b, &mut next.verts);
+                    let bc = get_mid(b, c, &mut next.verts);
+                    out.push([ab, b, bc]);
+                    let vs = &next.verts;
+                    if (vs[a] - vs[bc]).len_sq() <= (vs[ab] - vs[c]).len_sq() {
+                        out.extend([[a, ab, bc], [a, bc, c]]);
+                    } else {
+                        out.extend([[a, ab, c], [ab, bc, c]]);
+                    }
+                }
+            }
+            for t in out {
                 let nf = next.add_face(SmallVec::from_slice(&t), op_id, None);
                 next.faces[nf].mat_id = f.mat_id;
                 next.faces[nf].tags = f.tags.clone();
@@ -92,6 +127,9 @@ pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u3
 /// convex pieces there, and a shared edge gets the same cut points from both sides, so the mesh
 /// stays watertight. A face inside one slab (a gear's end face) is left as it is. Fewer planes are
 /// used when the cuts would pass 40,000 triangles.
+/// Most slabs `deform` cuts a mesh into along its axis.
+pub const MAX_DEFORM_SLABS: usize = 64;
+
 fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
     let ax = match axis {
         'x' | 'X' => 0,
@@ -117,7 +155,7 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
     };
     // Each crossed plane adds at most two triangles. A cut through an existing vertex adds one.
     let mut planes: Vec<f64> = Vec::new();
-    for slabs in (1..=steps.clamp(1, 24)).rev() {
+    for slabs in (1..=steps.clamp(1, MAX_DEFORM_SLABS)).rev() {
         planes = (1..slabs).map(|k| lo + len * k as f64 / slabs as f64).collect();
         let tris: usize = cur
             .faces
@@ -204,6 +242,28 @@ fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) 
         }
     }
     out
+}
+
+/// Cut `mesh` every `max_edge` across the two directions perpendicular to `d` (slab cuts as in
+/// `subdivide_across_axis`). New vertices land only on cut lines, so a plate's rim and bevel strips
+/// are cut into pieces between whole columns along `d` and bend without folding under `conform`.
+pub fn cut_across_dir(mesh: &PolyMesh, d: Vec3, max_edge: f64, op_id: u32) -> PolyMesh {
+    let d = d.normalized();
+    let seed = if d.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let u = (seed - d * seed.dot(d)).normalized();
+    let w = d.cross(u); // (u, w, d) is right-handed, so winding is kept
+    let mut m = mesh.clone();
+    for v in &mut m.verts {
+        *v = Vec3::new(v.dot(u), v.dot(w), v.dot(d));
+    }
+    let size = m.aabb().size();
+    let steps = |len: f64| ((len / max_edge).ceil() as usize).max(1);
+    m = subdivide_across_axis(&m, 'x', steps(size.x), op_id);
+    m = subdivide_across_axis(&m, 'y', steps(size.y), op_id);
+    for v in &mut m.verts {
+        *v = u * v.x + w * v.y + d * v.z;
+    }
+    m
 }
 
 /// True normal-offset Solidify modifier (angle-weighted vertex pseudonormals + miter clamping).
@@ -1019,12 +1079,13 @@ pub fn deform_simple(
         return Err("deform: empty mesh".into());
     }
     let m_low = mode.to_lowercase();
+    // `subdivs` is the exact slab count (1 = no cuts); 0 picks ~10 degrees per slab.
     let auto_steps = if subdivs > 0 {
-        subdivs.clamp(2, 24)
+        subdivs.min(MAX_DEFORM_SLABS)
     } else if m_low == "taper" {
         8
     } else {
-        ((angle_deg.abs() / 12.0).ceil() as usize).clamp(8, 24)
+        ((angle_deg.abs() / 10.0).ceil() as usize).clamp(2, 24)
     };
 
     // Subdivide along longitudinal axis for smooth curvature
@@ -1121,6 +1182,17 @@ pub fn deform_curve(
     axis: char,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    deform_curve_slabs(mesh, path, axis, 0, op_id)
+}
+
+/// [`deform_curve`] with an exact slab count along `axis` (0 = one per path point, 8..24).
+pub fn deform_curve_slabs(
+    mesh: &PolyMesh,
+    path: &[Vec3],
+    axis: char,
+    slabs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     check_axis(axis)?;
     if path.len() < 2 {
         return Err("deform_curve requires at least 2 path points".into());
@@ -1128,7 +1200,8 @@ pub fn deform_curve(
     if path.len() > 256 {
         return Err("deform_curve exceeds 256 path points".into());
     }
-    let mut out = subdivide_across_axis(mesh, axis, path.len().clamp(8, 24), op_id);
+    let steps = if slabs > 0 { slabs } else { path.len().clamp(8, 24) };
+    let mut out = subdivide_across_axis(mesh, axis, steps, op_id);
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();
@@ -1208,18 +1281,29 @@ pub fn deform_curve(
 
 /// Trilinear 3D Free-Form Deformation (FFD Lattice) mapping the mesh AABB into 8 deformed corner points:
 /// order: `[000, 100, 010, 110, 001, 101, 011, 111]` in `(x, y, z)` bit order.
-pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Result<PolyMesh, String> {
+///
+/// Only moves vertices (the triangle count stays put): an affine cage (a parallelepiped) maps every
+/// straight edge exactly. A non-affine cage bows long edges; `max_edge > 0` first splits edges
+/// longer than that so the surface follows the cage. Returns the mesh and the largest bow left
+/// (distance between a mapped edge midpoint and the midpoint of the mapped edge).
+pub fn deform_lattice(
+    mesh: &PolyMesh,
+    corners: &[Vec3; 8],
+    max_edge: f64,
+    op_id: u32,
+) -> Result<(PolyMesh, f64), String> {
     if mesh.faces.is_empty() {
         return Err("lattice: empty mesh".into());
     }
-    let mut out = subdivide_for_deform(mesh, 'z', 6, op_id);
+    let mut out = if max_edge > 0.0 {
+        refine_to_edge_len(mesh, max_edge, op_id)
+    } else {
+        triangulate_for_deform(mesh, op_id)
+    };
     let bb = out.aabb();
     let sz = bb.size();
-    let sx = sz.x.max(1e-6);
-    let sy = sz.y.max(1e-6);
-    let sz_l = sz.z.max(1e-6);
-
-    for v in &mut out.verts {
+    let (sx, sy, sz_l) = (sz.x.max(1e-6), sz.y.max(1e-6), sz.z.max(1e-6));
+    let map = |v: Vec3| {
         let u = ((v.x - bb.min.x) / sx).clamp(0.0, 1.0);
         let w = ((v.y - bb.min.y) / sy).clamp(0.0, 1.0);
         let t = ((v.z - bb.min.z) / sz_l).clamp(0.0, 1.0);
@@ -1229,8 +1313,98 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
         let c11 = corners[6] * (1.0 - u) + corners[7] * u;
         let c0 = c00 * (1.0 - w) + c10 * w;
         let c1 = c01 * (1.0 - w) + c11 * w;
-        *v = c0 * (1.0 - t) + c1 * t;
+        c0 * (1.0 - t) + c1 * t
+    };
+    let mut bow = 0.0f64;
+    for f in &out.faces {
+        for i in 0..f.verts.len() {
+            let (a, b) = (out.verts[f.verts[i]], out.verts[f.verts[(i + 1) % f.verts.len()]]);
+            bow = bow.max((map((a + b) * 0.5) - (map(a) + map(b)) * 0.5).len());
+        }
+    }
+    for v in &mut out.verts {
+        *v = map(*v);
     }
     out.ensure_outward_winding();
-    Ok(out)
+    Ok((out, bow))
+}
+
+/// Which vertices `move_verts` grabs.
+#[derive(Debug, Clone)]
+pub enum VertRegion {
+    /// Vertices inside the axis-aligned box.
+    InBox { min: Vec3, max: Vec3 },
+    /// Vertices within `r` of `at`.
+    Near { at: Vec3, r: f64 },
+    /// Every vertex of the faces this selector picks.
+    Faces(crate::selector::FaceSelector),
+}
+
+/// Translate the vertices of `region` by `delta`; with `falloff > 0`, vertices within `falloff` of the
+/// nearest grabbed vertex follow by a weight (Blender proportional editing). `smooth` picks the
+/// smoothstep curve, else linear. Topology, per-corner UVs and COLOR_0 are unchanged; faces that
+/// move lose their analytic surface link. Returns the mesh and the number of vertices moved.
+pub fn move_verts(
+    mesh: &PolyMesh,
+    region: &VertRegion,
+    delta: Vec3,
+    falloff: f64,
+    smooth: bool,
+) -> Result<(PolyMesh, usize), String> {
+    if !(delta.x.is_finite() && delta.y.is_finite() && delta.z.is_finite()) || !falloff.is_finite() || falloff < 0.0 {
+        return Err("move_verts: delta must be finite and falloff >= 0".into());
+    }
+    let n = mesh.verts.len();
+    let mut grabbed = vec![false; n];
+    match region {
+        VertRegion::InBox { min, max } => {
+            for (g, p) in grabbed.iter_mut().zip(&mesh.verts) {
+                *g = p.x >= min.x - 1e-9 && p.x <= max.x + 1e-9 && p.y >= min.y - 1e-9 && p.y <= max.y + 1e-9 && p.z >= min.z - 1e-9 && p.z <= max.z + 1e-9;
+            }
+        }
+        VertRegion::Near { at, r } => {
+            let r2 = r.max(1e-9).powi(2);
+            for (g, p) in grabbed.iter_mut().zip(&mesh.verts) {
+                *g = (*p - *at).len_sq() <= r2;
+            }
+        }
+        VertRegion::Faces(sel) => {
+            for fi in sel.select(mesh) {
+                for &v in &mesh.faces[fi].verts {
+                    grabbed[v] = true;
+                }
+            }
+        }
+    }
+    let sel: Vec<Vec3> = (0..n).filter(|&i| grabbed[i]).map(|i| mesh.verts[i]).collect();
+    if sel.is_empty() {
+        return Err("move_verts: region matched 0 vertices".into());
+    }
+    let mut weight = vec![0.0f64; n];
+    for i in 0..n {
+        if grabbed[i] {
+            weight[i] = 1.0;
+        } else if falloff > 0.0 {
+            // shortcut: brute-force nearest grabbed vertex (O(n*k)); use a spatial grid if props get dense.
+            let d = sel.iter().map(|q| (mesh.verts[i] - *q).len_sq()).fold(f64::INFINITY, f64::min).sqrt();
+            if d < falloff {
+                let t = 1.0 - d / falloff;
+                weight[i] = if smooth { t * t * (3.0 - 2.0 * t) } else { t };
+            }
+        }
+    }
+    let mut out = mesh.clone();
+    let mut moved = 0usize;
+    for (p, &w) in out.verts.iter_mut().zip(&weight) {
+        if w > 0.0 {
+            *p += delta * w;
+            moved += 1;
+        }
+    }
+    for f in &mut out.faces {
+        if f.surface.is_some() && f.verts.iter().any(|&v| weight[v] > 0.0) {
+            f.surface = None;
+        }
+    }
+    Ok((out, moved))
 }

@@ -117,6 +117,49 @@ fn build_gltf_material(
     obj
 }
 
+thread_local! {
+    /// Folder of the GLB file being written, while [`with_glb_dir`] runs: images with a source
+    /// `uri` are then referenced relative to it. Byte-only exports (no file) always embed.
+    static GLB_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run a GLB export that will be written to `path`, so `embed=false` textures can point at
+/// their image files relative to it.
+pub(crate) fn with_glb_dir<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let dir = dir.map(|d| std::fs::canonicalize(&d).unwrap_or(d));
+    let prev = GLB_DIR.with(|d| d.replace(dir));
+    let out = f();
+    GLB_DIR.with(|d| *d.borrow_mut() = prev);
+    out
+}
+
+/// `file` relative to `dir` as a glTF URI (`/` separators, percent-encoded), or `None` when it
+/// cannot be expressed (another drive).
+fn relative_uri(file: &Path, dir: &Path) -> Option<String> {
+    use std::path::Component;
+    let (f, d): (Vec<_>, Vec<_>) = (file.components().collect(), dir.components().collect());
+    if f.first() != d.first() {
+        return None;
+    }
+    let common = f.iter().zip(&d).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<String> = vec!["..".into(); d.len() - common];
+    for c in &f[common..] {
+        let Component::Normal(s) = c else { return None };
+        parts.push(s.to_str()?.to_string());
+    }
+    let joined = parts.join("/");
+    let mut out = String::with_capacity(joined.len());
+    for b in joined.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(out)
+}
+
 /// The glTF `images`, `samplers` and `textures` of one GLB. Each distinct image is written once,
 /// as its stored PNG or JPEG bytes.
 #[derive(Default)]
@@ -130,7 +173,10 @@ struct GlbTextures<'a> {
 impl<'a> GlbTextures<'a> {
     /// Point `obj` (a glTF material) at the material's images. A primitive without `TEXCOORD_0`
     /// has nothing to sample them with, so it gets the material without them.
-    fn attach(&mut self, obj: &mut serde_json::Value, mat: &'a Material, has_uvs: bool) {
+    fn attach(&mut self, obj: &mut serde_json::Value, mat: &'a Material, has_uvs: bool, has_uv2: bool) {
+        if let (Some(t), true) = (&mat.occlusion_tex, has_uv2) {
+            obj["occlusionTexture"] = serde_json::json!({ "index": self.index(t), "texCoord": 1 });
+        }
         if !has_uvs {
             return;
         }
@@ -139,6 +185,9 @@ impl<'a> GlbTextures<'a> {
         }
         if let Some(t) = &mat.emissive_tex {
             obj["emissiveTexture"] = serde_json::json!({ "index": self.index(t) });
+        }
+        if let Some(t) = &mat.normal_tex {
+            obj["normalTexture"] = serde_json::json!({ "index": self.index(t) });
         }
     }
 
@@ -149,7 +198,7 @@ impl<'a> GlbTextures<'a> {
                 list.len() - 1
             })
         }
-        let image = match self.images.iter().position(|e| e.mime == t.mime && e.data == t.data) {
+        let image = match self.images.iter().position(|e| e.mime == t.mime && e.data == t.data && e.uri == t.uri) {
             Some(i) => i,
             None => {
                 self.images.push(t);
@@ -165,13 +214,19 @@ impl<'a> GlbTextures<'a> {
     fn write(&self, bin: &mut Vec<u8>, first_bv: usize) -> [serde_json::Value; 4] {
         let mut views = Vec::with_capacity(self.images.len());
         let mut images = Vec::with_capacity(self.images.len());
-        for (i, t) in self.images.iter().enumerate() {
-            while bin.len() % 4 != 0 {
-                bin.push(0);
-            }
-            views.push(serde_json::json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": t.data.len() }));
-            bin.extend_from_slice(&t.data);
-            let mut img = serde_json::json!({ "bufferView": first_bv + i, "mimeType": t.mime });
+        let dir = GLB_DIR.with(|d| d.borrow().clone());
+        for t in &self.images {
+            let uri = t.uri.as_deref().zip(dir.as_deref()).and_then(|(file, dir)| relative_uri(file, dir));
+            let mut img = if let Some(uri) = uri {
+                serde_json::json!({ "uri": uri, "mimeType": t.mime })
+            } else {
+                while bin.len() % 4 != 0 {
+                    bin.push(0);
+                }
+                views.push(serde_json::json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": t.data.len() }));
+                bin.extend_from_slice(&t.data);
+                serde_json::json!({ "bufferView": first_bv + views.len() - 1, "mimeType": t.mime })
+            };
             if !t.name.is_empty() {
                 img["name"] = serde_json::json!(t.name);
             }
@@ -204,7 +259,7 @@ impl<'a> GlbTextures<'a> {
 
 fn gltf_material_dedup_key(mat: &Material) -> String {
     format!(
-        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}",
+        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}:{:?}:{:?}",
         mat.name,
         mat.color,
         mat.metallic,
@@ -214,6 +269,9 @@ fn gltf_material_dedup_key(mat: &Material) -> String {
         mat.transmission,
         mat.ior,
         mat.double_sided,
+        // Same name, different image: keep both materials.
+        mat.base_color_tex.as_ref().map(|t| (&t.name, t.data.len())),
+        mat.emissive_tex.as_ref().map(|t| (&t.name, t.data.len())),
     )
 }
 
@@ -272,6 +330,8 @@ struct PackedGlbPrim {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    /// `TEXCOORD_1` (faces' `uv2`), empty when the group has none.
+    uv2: Vec<[f32; 2]>,
     tangents: Vec<[f32; 4]>,
     colors: Vec<[u16; 4]>,
     indices: Vec<u32>,
@@ -473,7 +533,9 @@ fn compute_group_tangents(
             ];
             let b = tan2[k];
             let handed = n_cross_t[0] * b[0] + n_cross_t[1] * b[1] + n_cross_t[2] * b[2];
-            let w = if handed < 0.0 { -1.0f32 } else { 1.0f32 };
+            // tan2 is dP/dv in glTF UV space (v down); glTF's bitangent points up the image
+            // (OpenGL normal maps, green = +Y), i.e. along -dP/dv.
+            let w = if handed > 0.0 { -1.0f32 } else { 1.0f32 };
             out.push([tu[0] as f32, tu[1] as f32, tu[2] as f32, w]);
         } else {
             let fb = ortho_unit_f32(normals[k]);
@@ -515,6 +577,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     };
     let mut group_has_uvs = vec![force_tangents; num_groups];
     let mut group_has_colors = vec![false; num_groups];
+    let mut group_has_uv2 = vec![false; num_groups];
     let mut group_face_counts = vec![0usize; num_groups];
     for f in &mesh.faces {
         let gid = if has_mats {
@@ -529,10 +592,15 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
         if !f.colors.is_empty() && f.colors.len() == f.verts.len() {
             group_has_colors[gid] = true;
         }
+        if f.uv2.len() == f.verts.len() {
+            group_has_uv2[gid] = true;
+            // glTF TEXCOORD sets must start at 0: a group with TEXCOORD_1 also writes TEXCOORD_0.
+            group_has_uvs[gid] = true;
+        }
     }
     let (corner_normals_flat, corner_offsets) = mesh.compute_corner_normals_flat();
 
-    type WeldKey = ([i64; 3], [i64; 3], [u32; 2], [u16; 4]);
+    type WeldKey = ([i64; 3], [i64; 3], [u32; 2], [u16; 4], [u32; 2]);
 
     #[inline]
     fn hash_weld_key(k: &WeldKey) -> u64 {
@@ -556,6 +624,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             | ((k.3[2] as u64) << 32)
             | ((k.3[3] as u64) << 48);
         h ^= col64.wrapping_mul(0x5899_65CC_7537_4CC3);
+        h ^= ((k.4[0] as u64) | ((k.4[1] as u64) << 32)).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
         h ^ (h >> 32)
     }
 
@@ -563,6 +632,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
         positions: Vec<[f32; 3]>,
         normals: Vec<[f32; 3]>,
         uvs: Vec<[f32; 2]>,
+        uv2: Vec<[f32; 2]>,
         colors: Vec<[u16; 4]>,
         indices: Vec<u32>,
         bmin: [f32; 3],
@@ -584,6 +654,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                 } else {
                     Vec::new()
                 },
+                uv2: Vec::new(),
                 colors: if has_cols {
                     Vec::with_capacity(v_est)
                 } else {
@@ -633,6 +704,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
         };
         let emit_group_uvs = group_has_uvs[gid];
         let emit_group_colors = group_has_colors[gid];
+        let emit_group_uv2 = group_has_uv2[gid];
         let grp = &mut groups[gid];
         let has_face_uvs = f.uvs.len() == f.verts.len();
         let has_face_colors = f.colors.len() == f.verts.len();
@@ -719,6 +791,9 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     None => [0, 0],
                 };
                 let col_key = col_opt.unwrap_or([0, 0, 0, 0]);
+                // Faces without uv2 in a group that has it land at (0, 0): a covered corner of no chart.
+                let uv2_opt = emit_group_uv2.then(|| f.uv2.get(ci).copied().unwrap_or([0.0; 2]));
+                let uv2_key = uv2_opt.map_or([0, 0], |u| [uv_bits(u[0]), uv_bits(u[1])]);
                 let key = (
                     [
                         (p[0] as f64 * pos_quant).round() as i64,
@@ -732,6 +807,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     ],
                     uv_key,
                     col_key,
+                    uv2_key,
                 );
                 if (grp.keys.len() + 1) * 2 > grp.slots.len() {
                     grp.grow_table();
@@ -754,6 +830,9 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                         }
                         if let Some(col) = col_opt {
                             grp.colors.push(col);
+                        }
+                        if let Some(u) = uv2_opt {
+                            grp.uv2.push(u);
                         }
                         break id;
                     }
@@ -785,6 +864,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                 positions: g.positions,
                 normals: g.normals,
                 uvs: g.uvs,
+                uv2: g.uv2,
                 tangents,
                 colors: g.colors,
                 indices: g.indices,
@@ -1033,7 +1113,7 @@ pub(crate) fn write_named_glb_bytes(
             .zip(&gid_uvs)
             .map(|(mat, uvs)| {
                 let mut obj = build_gltf_material(mat, &mut used_extensions);
-                textures.attach(&mut obj, mat, uvs.unwrap_or(false));
+                textures.attach(&mut obj, mat, uvs.unwrap_or(false), false);
                 obj
             })
             .collect();
@@ -1277,6 +1357,18 @@ pub(crate) fn write_grouped_scene_glb(
                 accessors.push(serde_json::json!({"bufferView":uv_bv,"componentType":5126,"count":p.uvs.len(),"type":"VEC2"}));
                 attrs["TEXCOORD_0"] = serde_json::json!(uv_acc);
             }
+            if !p.uv2.is_empty() {
+                let off = bin.len();
+                for uv in &p.uv2 {
+                    for c in uv {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+                let bv = bviews.len();
+                bviews.push(serde_json::json!({"buffer":0,"byteOffset":off,"byteLength":p.uv2.len()*8,"target":34962}));
+                attrs["TEXCOORD_1"] = serde_json::json!(accessors.len());
+                accessors.push(serde_json::json!({"bufferView":bv,"componentType":5126,"count":p.uv2.len(),"type":"VEC2"}));
+            }
             if !p.tangents.is_empty() {
                 let tan_off = bin.len();
                 for tan in &p.tangents {
@@ -1335,13 +1427,15 @@ pub(crate) fn write_grouped_scene_glb(
             if has_mats {
                 let mat = &mesh.materials[p.gid];
                 let mut obj = build_gltf_material(mat, &mut used_extensions);
-                textures.attach(&mut obj, mat, !p.uvs.is_empty());
+                textures.attach(&mut obj, mat, !p.uvs.is_empty(), !p.uv2.is_empty());
                 // Same factors but different images (or none) must stay separate materials.
                 let key = format!(
-                    "{}:{}:{}",
+                    "{}:{}:{}:{}:{}",
                     gltf_material_dedup_key(mat),
                     obj["pbrMetallicRoughness"]["baseColorTexture"],
-                    obj["emissiveTexture"]
+                    obj["emissiveTexture"],
+                    obj["occlusionTexture"],
+                    obj["normalTexture"]
                 );
                 let mslot = *mat_dedup.entry(key).or_insert_with(|| {
                     let idx = gltf_materials.len();
@@ -1429,10 +1523,26 @@ pub(crate) fn write_grouped_scene_glb(
          root_nodes: &mut Vec<usize>,
          group_map: &mut HashMap<String, usize>,
          children_map: &mut BTreeMap<usize, Vec<usize>>| {
+            // A mesh node whose own path is a frame (a part with mesh children) is also that group's
+            // node: fill a placeholder its children created first, or register it for later children.
+            let name = node_obj["name"].as_str().unwrap_or_default();
+            let path = group.map_or_else(|| name.to_string(), |g| format!("{g}/{name}"));
+            let is_frame = frames.contains_key(path.as_str());
+            if is_frame {
+                if let Some(&idx) = group_map.get(&path) {
+                    if gltf_nodes[idx].get("mesh").is_none() {
+                        gltf_nodes[idx] = node_obj;
+                        return;
+                    }
+                }
+            }
             let parent = group
                 .and_then(|g| ensure_group(g, gltf_nodes, root_nodes, group_map, children_map));
             let node_idx = gltf_nodes.len();
             gltf_nodes.push(node_obj);
+            if is_frame {
+                group_map.entry(path).or_insert(node_idx);
+            }
             if let Some(pidx) = parent {
                 children_map.entry(pidx).or_default().push(node_idx);
             } else {
@@ -2158,7 +2268,7 @@ impl StepShell {
     }
 }
 
-fn extract_shell_submesh(mesh: &PolyMesh, face_indices: &[usize]) -> PolyMesh {
+pub(crate) fn extract_shell_submesh(mesh: &PolyMesh, face_indices: &[usize]) -> PolyMesh {
     let mut sub = PolyMesh::new();
     sub.materials = mesh.materials.clone();
     sub.surfaces = mesh.surfaces.clone();

@@ -354,3 +354,43 @@ fn vcolor_validation_errors() {
     assert!(op_vcolor(&cube, &VColorParams { ao: -0.1, ..Default::default() }).is_err());
     assert!(op_vcolor(&cube, &VColorParams { sun: Some(Vec3::ZERO), ..Default::default() }).is_err());
 }
+
+#[test]
+fn vcolor_masks_paint_noise_near_and_cavity() {
+    use sculta_core::ops::VcBy;
+    let (a, b) = ([0.2, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0]);
+    let sphere = make_sphere(0.2, 32, 16, 1);
+    // Noise: two colours give a deterministic spread between them.
+    let p = VColorParams { by: Some(VcBy::Noise { scale: 0.05, seed: 2 }), colors: vec![a, b], range: (0.3, 0.7), ..Default::default() };
+    let n1 = op_vcolor(&sphere, &p).unwrap();
+    assert_eq!(n1.faces[7].colors, op_vcolor(&sphere, &p).unwrap().faces[7].colors);
+    let greens: Vec<f32> = n1.faces.iter().flat_map(|f| f.colors.iter().map(|c| c[1])).collect();
+    let (lo, hi) = greens.iter().fold((1f32, 0f32), |(l, h), &g| (l.min(g), h.max(g)));
+    assert!(lo < 0.2 && hi > 0.8, "noise spread {lo}..{hi}");
+    // Near: one colour blends over the existing paint, full at `at`, untouched beyond r.
+    let top = Vec3::new(0.0, 0.0, 0.2);
+    let p = VColorParams { by: Some(VcBy::Near { at: top, r: 0.1 }), colors: vec![b], ..Default::default() };
+    let n2 = op_vcolor(&n1, &p).unwrap();
+    for (fi, f) in n2.faces.iter().enumerate() {
+        for (ci, &v) in f.verts.iter().enumerate() {
+            let d = (n2.verts[v] - top).len();
+            if d < 1e-9 {
+                assert_eq!(f.colors[ci], b);
+            } else if d > 0.1 {
+                assert_eq!(f.colors[ci], n1.faces[fi].colors[ci]);
+            }
+        }
+    }
+    // Cavity: a dimple pressed into the sphere is painted, the convex rest is not.
+    let mut dimpled = sphere.clone();
+    let pit = (0..dimpled.verts.len()).max_by(|&x, &y| dimpled.verts[x].x.total_cmp(&dimpled.verts[y].x)).unwrap();
+    dimpled.verts[pit] = dimpled.verts[pit] * 0.8;
+    let p = VColorParams { by: Some(VcBy::Cavity), colors: vec![a, b], range: (0.5, 0.7), ..Default::default() };
+    let c = op_vcolor(&dimpled, &p).unwrap();
+    let corner = |v: usize| c.faces.iter().find_map(|f| f.verts.iter().position(|&x| x == v).map(|i| f.colors[i])).unwrap();
+    assert!(corner(pit)[1] > 0.3, "dimple {:?}", corner(pit));
+    let far = (0..c.verts.len()).min_by(|&x, &y| c.verts[x].x.total_cmp(&c.verts[y].x)).unwrap();
+    assert!(corner(far)[1] < 0.1, "convex {:?}", corner(far));
+    // A mask without colours is refused.
+    assert!(op_vcolor(&sphere, &VColorParams { by: Some(VcBy::Cavity), ..Default::default() }).is_err());
+}

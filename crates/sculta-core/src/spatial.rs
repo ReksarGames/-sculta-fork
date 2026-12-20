@@ -11,6 +11,7 @@ use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClearanceReport {
+    /// Separation for `NEAR_GAP`/`DISJOINT`, penetration depth for `SEATED`, else 0.
     pub min_distance: f64,
     pub intersecting: bool,
     #[serde(default)]
@@ -241,6 +242,25 @@ impl CornerColorField {
             }
         }
     }
+}
+
+/// Color the faces of `mesh` that have no per-corner colors from its colored faces, when it has
+/// both (a boolean tool or an added piece without a bake next to baked faces): each corner takes
+/// the color of the nearest colored surface, so a cut wall continues the rim it starts from
+/// instead of exporting as white. Returns how many faces it colored.
+pub fn fill_missing_corner_colors(mesh: &mut PolyMesh) -> usize {
+    let colored = |f: &crate::mesh::Face| !f.colors.is_empty() && f.colors.len() == f.verts.len();
+    let missing = mesh.faces.iter().filter(|f| !colored(f)).count();
+    if missing == 0 || missing == mesh.faces.len() {
+        return 0;
+    }
+    let mut src = mesh.clone();
+    src.faces.retain(colored);
+    let Some(field) = CornerColorField::of(&src) else { return 0 };
+    for f in mesh.faces.iter_mut().filter(|f| !colored(f)) {
+        f.colors = f.verts.iter().map(|&vi| field.color_near(mesh.verts[vi], mesh.verts[vi]).unwrap_or([1.0; 4])).collect();
+    }
+    missing
 }
 
 /// Closest pair of points between segments `(p1, q1)` and `(p2, q2)`.
@@ -599,6 +619,8 @@ pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContactKind {
     Intersecting,
+    /// Shallow interpenetration within the seat tolerance (a part sunk a little into its mount).
+    Seated,
     FlushContact,
     NearGap,
     Disjoint,
@@ -608,6 +630,7 @@ impl ContactKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Intersecting => "INTERSECTING",
+            Self::Seated => "SEATED",
             Self::FlushContact => "CONTACT",
             Self::NearGap => "NEAR_GAP",
             Self::Disjoint => "DISJOINT",
@@ -621,6 +644,7 @@ pub struct PartContact {
     pub a: String,
     pub b: String,
     pub kind: ContactKind,
+    /// Separation for `NEAR_GAP`/`DISJOINT`, penetration depth for `SEATED`, else 0.
     pub min_distance: f64,
 }
 
@@ -792,6 +816,65 @@ pub fn classify_contact(
     } else {
         (ContactKind::FlushContact, 0.0)
     }
+}
+
+/// Overlap box of two AABBs (empty-ish with negative extents when they do not overlap).
+pub fn aabb_overlap(a: &Aabb, b: &Aabb) -> Aabb {
+    Aabb {
+        min: Vec3::new(a.min.x.max(b.min.x), a.min.y.max(b.min.y), a.min.z.max(b.min.z)),
+        max: Vec3::new(a.max.x.min(b.max.x), a.max.y.min(b.max.y), a.max.z.min(b.max.z)),
+    }
+}
+
+/// Penetration depth of an interpenetrating pair if it is at most `seat_tol`, else `None`.
+///
+/// Cheap heuristic, conservative (when unsure it stays `None` = real intersection):
+/// - Buried vertices: depth is the largest distance from a vertex of either mesh that lies inside
+///   the other mesh to that other mesh's surface. A keypad sunk 2 mm into a door buries its back
+///   face 2 mm; a rod rammed into a block buries its tip deep and stays an intersection.
+/// - No buried vertex (edge-only crossing, e.g. two crossed bars): fall back to the thinnest
+///   extent of the two AABBs' overlap, which bounds such a crossing.
+pub fn seated_depth(a: &PolyMesh, b: &PolyMesh, seat_tol: f64) -> Option<f64> {
+    if seat_tol.is_nan() || seat_tol <= 0.0 {
+        return None;
+    }
+    let (bba, bbb) = (a.aabb(), b.aabb());
+    let tris_a = mesh_tris(a);
+    let tris_b = mesh_tris(b);
+    let mut deepest: f64 = 0.0;
+    for (src, dst, dst_bb) in [(a, &tris_b, &bbb), (b, &tris_a, &bba)] {
+        let probes: Vec<Vec3> = src
+            .verts
+            .iter()
+            .copied()
+            .filter(|&p| dst_bb.overlaps(&Aabb { min: p, max: p }, 0.0))
+            .collect();
+        // shortcut: winding-number inside test is O(tris) per vertex; past this budget keep the
+        // pair as PART_INTERSECTION instead of stalling lint. Upgrade to a BVH ray parity test if
+        // big seated parts show up.
+        if probes.len().saturating_mul(dst.len()) > 50_000_000 {
+            return None;
+        }
+        let bvh = SpatialBvh::build(dst);
+        for p in probes {
+            if !point_inside_tris(dst, p) {
+                continue;
+            }
+            let Some(ti) = bvh.nearest_tri(dst, p) else { continue };
+            let t = &dst[ti];
+            let d = (closest_pt_on_tri(p, t.v[0], t.v[1], t.v[2]) - p).len();
+            if d > seat_tol {
+                return None;
+            }
+            deepest = deepest.max(d);
+        }
+    }
+    if deepest > 0.0 {
+        return Some(deepest);
+    }
+    let ov = aabb_overlap(&bba, &bbb).size();
+    let slab = ov.x.min(ov.y).min(ov.z).max(0.0);
+    (slab <= seat_tol).then_some(slab)
 }
 
 /// Exact 2D horizontal cross-section query at elevation `Z = z`.
@@ -972,5 +1055,188 @@ pub fn place_on_mesh(mesh: &mut PolyMesh, base: &PolyMesh, gap: f64) {
     let bb_m = mesh.aabb();
     if bb_base.is_valid() && bb_m.is_valid() {
         mesh.translate(Vec3::new(0.0, 0.0, (bb_base.max.z + gap) - bb_m.min.z));
+    }
+}
+
+/// What [`conform_mesh`] did: vertices moved, how many fell back to the nearest surface point
+/// because their projection ray missed the target, and the largest move.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConformStats {
+    pub verts: usize,
+    pub missed: usize,
+    pub max_move: f64,
+}
+
+/// Barycentric weights of `p` (on or near triangle `a b c`).
+fn bary(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f64, f64, f64) {
+    let (v0, v1, v2) = (b - a, c - a, p - a);
+    let (d00, d01, d11) = (v0.dot(v0), v0.dot(v1), v1.dot(v1));
+    let (d20, d21) = (v2.dot(v0), v2.dot(v1));
+    let den = d00 * d11 - d01 * d01;
+    if den.abs() < 1e-30 {
+        return (1.0, 0.0, 0.0);
+    }
+    let v = (d11 * d20 - d01 * d21) / den;
+    let w = (d00 * d21 - d01 * d20) / den;
+    (1.0 - v - w, v, w)
+}
+
+/// Shrinkwrap `mesh` onto `target`'s surface, keeping its thickness: the side of `mesh` facing the
+/// target (most advanced along the projection direction `d`) lands `offset` off the surface, and a
+/// vertex `h` behind that side ends `offset + h` out along the target's shading normal (smoothed
+/// across edges under 60 degrees). With `dir`, each vertex's column is projected along `dir` (first surface hit; a miss
+/// falls back to the nearest point); without it `d` points from `mesh`'s centre to the nearest
+/// target point and every column goes to its nearest surface point (wraps round blobs better).
+/// `max_edge > 0` first cuts the part every `max_edge` across `d` so flat plates can bend. The target's winding must be
+/// outward (closed solids are) for the nearest mode; the ray mode faces normals against `dir`.
+pub fn conform_mesh(
+    mesh: &PolyMesh,
+    target: &PolyMesh,
+    dir: Option<Vec3>,
+    offset: f64,
+    max_edge: f64,
+    op_id: u32,
+) -> Result<(PolyMesh, ConformStats), String> {
+    if mesh.faces.is_empty() || target.faces.is_empty() {
+        return Err("conform: empty mesh or target".into());
+    }
+    // Shading normals smoothed across edges under 60 degrees: a cylinder's side stays round while
+    // its rim does not lean the plates toward the caps.
+    let mut shaded = target.clone();
+    shaded.smooth_angle_deg = Some(60.0);
+    let (corner_n, offsets) = shaded.compute_corner_normals_flat();
+    let mut tris = Vec::with_capacity(target.faces.len() * 2);
+    let mut tri_n: Vec<[Vec3; 3]> = Vec::with_capacity(target.faces.len() * 2);
+    for fi in 0..target.faces.len() {
+        for cs in target.triangulate_face_corners(fi) {
+            let v = cs.map(|c| target.verts[target.faces[fi].verts[c]]);
+            tri_n.push(cs.map(|c| corner_n[offsets[fi] + c]));
+            tris.push(FastTri { v, aabb: Aabb { min: v[0].min(v[1]).min(v[2]), max: v[0].max(v[1]).max(v[2]) } });
+        }
+    }
+    let bvh = SpatialBvh::build(&tris);
+    let normal_at = |ti: usize, p: Vec3| {
+        let [a, b, c] = tris[ti].v;
+        let (u, v, w) = bary(p, a, b, c);
+        let [na, nb, nc] = tri_n[ti];
+        let n = na * u + nb * v + nc * w;
+        if n.len_sq() > 1e-30 { n.normalized() } else { (b - a).cross(c - a).normalized() }
+    };
+    let nearest = |p: Vec3| {
+        let ti = bvh.nearest_tri(&tris, p)?;
+        let t = &tris[ti];
+        Some((ti, closest_pt_on_tri(p, t.v[0], t.v[1], t.v[2])))
+    };
+    let bb = mesh.aabb();
+    let d = match dir {
+        Some(d) if d.len_sq() > 1e-18 => d.normalized(),
+        Some(_) => return Err("conform: dir must be a non-zero vector".into()),
+        None => {
+            let c = bb.center();
+            let (_, q) = nearest(c).ok_or("conform: target has no triangles")?;
+            let to = q - c;
+            if to.len_sq() < 1e-18 {
+                return Err("conform: the part's centre is on the target surface; give dir=".into());
+            }
+            // A centre inside the target is pushed out through the nearest surface.
+            if point_inside_tris(&tris, c) { -to.normalized() } else { to.normalized() }
+        }
+    };
+    let mut out = if max_edge > 0.0 {
+        crate::deform::cut_across_dir(mesh, d, max_edge, op_id)
+    } else {
+        mesh.clone()
+    };
+    let reach = bb.size().len() + target.aabb().size().len() + (bb.center() - target.aabb().center()).len();
+    let front = out.verts.iter().map(|v| v.dot(d)).fold(f64::NEG_INFINITY, f64::max);
+    let mut stats = ConformStats { verts: out.verts.len(), ..Default::default() };
+    // First surface hit of the ray from `o` along unit `dir` (Moller-Trumbore).
+    let cast = |o: Vec3, dir: Vec3| {
+        let mut best = 4.0 * reach;
+        let mut hit = None;
+        bvh.0.traverse_ray_ordered(o, dir, 1e-9, &mut best, |leaf, best| {
+            for &ti in leaf {
+                let [a, b, c] = tris[ti as usize].v;
+                let (e1, e2) = (b - a, c - a);
+                let p = dir.cross(e2);
+                let det = e1.dot(p);
+                if det.abs() < 1e-18 {
+                    continue;
+                }
+                let s = o - a;
+                let u = s.dot(p) / det;
+                let q = s.cross(e1);
+                let w = dir.dot(q) / det;
+                let t = e2.dot(q) / det;
+                // A little slack so a ray down a shared edge cannot slip between its two triangles.
+                const E: f64 = 1e-9;
+                if u >= -E && w >= -E && u + w <= 1.0 + E && t > 0.0 && t < *best {
+                    *best = t;
+                    hit = Some((ti as usize, o + dir * t));
+                }
+            }
+        });
+        hit
+    };
+    for v in &mut out.verts {
+        let h = front - v.dot(d);
+        let base = *v + d * h;
+        let (s, n) = if dir.is_some() {
+            let Some((ti, s)) = cast(base - d * reach, d).or_else(|| {
+                stats.missed += 1;
+                nearest(base)
+            }) else {
+                continue;
+            };
+            let n = normal_at(ti, s);
+            (s, if n.dot(d) > 0.0 { -n } else { n })
+        } else {
+            // The nearest point alone would pile whole regions onto the target's edges and corners;
+            // re-cast along its smooth normal instead, which turns continuously over the surface.
+            let Some((ti, s)) = nearest(base) else { continue };
+            let n = normal_at(ti, s);
+            // shortcut: on a concave target the re-cast may land on a nearer lobe; give dir= there.
+            match cast(base + n * reach, -n) {
+                Some((t2, s2)) if (s2 - s).len() <= (base - s).len() + 1e-9 * reach => (s2, normal_at(t2, s2)),
+                _ => (s, n),
+            }
+        };
+        let nv = s + n * (offset + h);
+        stats.max_move = stats.max_move.max((nv - *v).len());
+        *v = nv;
+    }
+    out.ensure_outward_winding();
+    Ok((out, stats))
+}
+
+#[cfg(test)]
+mod conform_tests {
+    use super::*;
+    use crate::primitives::{make_box, make_cylinder};
+
+    /// A thin flat plate laid on a cylinder's side ends at radius r + offset (bottom) and
+    /// r + offset + t (top) everywhere, and keeps its triangle count apart from the refinement.
+    #[test]
+    fn plate_hugs_cylinder() {
+        let r = 1.0;
+        let cyl = make_cylinder(r, 2.0, 64, 1);
+        let mut plate = make_box(0.04, 1.0, 0.6, 2);
+        plate.translate(Vec3::new(1.3, 0.0, 0.0)); // floats off the +x side
+        for dir in [Some(Vec3::new(-1.0, 0.0, 0.0)), None] {
+            let (out, st) = conform_mesh(&plate, &cyl, dir, 0.01, 0.1, 3).unwrap();
+            assert_eq!(st.missed, 0);
+            let (si, at) = crate::boolean::check_self_intersections_with_witness(
+                &out,
+                crate::boolean::SELF_INTERSECTION_BUDGET,
+            );
+            assert_eq!(si, crate::boolean::OverlapCheck::Clear, "{dir:?} folds near {at:?}");
+            for v in &out.verts {
+                let rad = (v.x * v.x + v.y * v.y).sqrt();
+                assert!(rad > r + 0.008 && rad < r + 0.01 + 0.04 + 2e-3, "{dir:?} rad {rad}");
+            }
+            // bent: plate edges at y=+-0.5 sit further toward -x than the middle
+            let min_x = out.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+            assert!(min_x < 0.96, "{min_x}"); // flat: 1.28
+        }
     }
 }

@@ -29,7 +29,8 @@ Exposed tools (4 tools, 900 `o200k` tokens total, Native = WASM parity; optional
 - `eval` — Run transactional `Sculta-Pipe` code (`strict: true` auto-rolls back any non-manifold result) and return a delta-first spatial diff (`WT`, `NM`, `g`, `vol`, `bbox`, `size`, tags; collapses unchanged healthy parts on >2-part edits and reports `sync:` staleness when prior renders/exports are outdated). Pass `out: ["preview.png", "scene.glb"]` (plus `scene`, `size`, `view`) to build, render, and export in **1 turn**.
 - `inspect` — Read scene invariants without mutating state, drill into one part (`part: "name"`), run deterministic craftsmanship lint + pairwise contact graph (`lint: true`), or load domain specs (`topic: "deform"|"curves"|"uv"|"remesh"|"scene"`).
 - `tx` — Instant copy-on-write state control: `checkpoint`, `rollback`, `undo`, `reset`.
-- `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (~2.8 ms studio render), or `.blend` (via local Blender bridge); supports `paths: [...]` batching, `scene: true` multi-part export/render, and `view: "quad|front|back|right|left|top|iso"`.
+- `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (~2.8 ms studio render), or `.blend` (via local Blender bridge); supports `paths: [...]` batching, `scene: true` multi-part export/render, and `view: "quad|front|back|right|left|top|iso"`. PNG/`look` options: `hide: ["Lid"]` leaves parts out (inverse of `part`), `cols: 2` tiles per row; `look` contact sheets (`view: "sheet"`) use 320 px tiles (`tile:` to change).
+- `check` — One text report per iteration instead of eval → export → inspect → look: eval warnings, export re-check (non-watertight GLB nodes only), tris per part vs `budget` (`"Head=3000,Grip+GripStrap=2500"`) and `target_tris` (`"13000-15000"`) with a hint where to add detail, lint counts + 5 worst, bbox, and IoU per `view` vs `ref`/`ref_crop` with the 3x3 region that misses most (`iou left 0.836 — missing top-right (+Y +Z) 2.5%`). No image unless `render: "x.png"`. `hide: ["Ref","Guide"]` leaves parts out of the IoU and image (still counted in tris/lint/export). CLI: `sculta check m.sculta -o m.glb --budget-file b.txt --target-tris 13000-15000 --ref sheet.png --ref-crop "x,y,w,h;..." --view "left;back" --hide A,B`.
 
 ### Option B — CLI (single-shot Unix pipes)
 Use either the compiled native binary (`sculta`) or the cross-platform npm CLI (`npx -y sculta-3d`):
@@ -58,7 +59,7 @@ EOF
 Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric script rather than stepping one primitive per turn:
 
 1. **Batch the whole part or assembly into 1–2 `eval` calls.** Define shared parameters as scalars (which persist across MCP `eval` calls), reuse geometry with `def name(p1, p2=default) = expr` macros and `[expr for i in range(n)]` comprehensions, and prefix temporary cutters/helpers with `_` (`_tmp = ...`) so they stay local and never pollute `scene.parts` or `scene: true` exports.
-2. **Set coordinates (Z-up) and unit upfront.** Numbers default to meters; for mm/in parts, start with `units("mm")` (or `sculta eval --unit mm`) so `.3mf`/`.step` open at the right size (`.glb` scales to metres; `.stl`/`.obj` keep model units). Primitives center at `(0, 0, 0)` unless placed with `at=(x,y,z)` or `z0=Z` (`z0=` overrides Z if both are given).
+2. **Set coordinates (Z-up) and unit upfront.** Briefs in Y-up (glTF, Godot)? Put `axes("y_up")` on the first line: script numbers are then +Y up, front +Z; `look`/`render` views (`front/left/top`), `refimage(view=)`, `.glb` export (spec Y-up, `pivot("base")` = lowest Y) and `load()` follow, while op axis names stay literal (`cyl(..., axis=y)`, `align(y,min,0)`). Numbers default to meters; for mm/in parts, start with `units("mm")` (or `sculta eval --unit mm`) so `.3mf`/`.step` open at the right size (`.glb` scales to metres; `.stl`/`.obj` keep model units). Primitives center at `(0, 0, 0)` unless placed with `at=(x,y,z)` or `z0=Z` (`z0=` overrides Z if both are given).
 3. **Skip routine checkpoints.** `eval` with `strict: true` (default) already auto-rolls back on any error or watertightness failure (`WT!=ok`, `NM>0`). Only call `tx(action="checkpoint", tag="...")` before genuinely risky or exploratory edits you may want to discard even if they succeed.
 4. **Verify from the returned diff, then preview once.** Check `WT=ok NM=0`, `bbox`/`size`, `vol`, `genus`, and geometric queries (`clearance(a, b)`, `section(part, z)`) directly in the `eval` output. Preview the full assembly with `export({ path: "preview.png", scene: true })` (MCP) or `sculta eval --scene --render preview.png ...` (CLI) — **never boolean-merge (`add`) separate scene parts just to export or preview them together**; `--scene` / `scene: true` exports all named parts with their materials intact.
 5. **Clean up & export.** Remove unwanted parts with `del("name")`, then export with `--scene` (CLI) or `scene: true` (MCP) for multi-part assemblies (`.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`). Without `--scene` / `scene: true`, only the last-modified part exports.
@@ -78,7 +79,8 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - Local mesh helpers: `_tmp = ...` stays local to the script and is excluded from `scene.parts` and `scene: true` exports.
   - Delete named part: `del("name")`.
 - `len(xs)` counts list items or Unicode scalar values in a string. `sum(xs)` adds a list of numbers, with `sum([])` equal to zero.
-- **Math:** `+ - * / % sqrt sin cos tan asin acos atan atan2 abs pi floor ceil round min max clamp pow rand(i, seed=0)`; `%` is floored as in Python (`-1 % 3` is `2`) and `rand` is a seeded hash in `[0, 1)` of whole numbers (loop index, literal seed), so `at=[(i % 3, floor(i / 3), 0) for i in range(12)]` is a grid and `at=[(rand(i, 1), rand(i, 2), 0) for i in range(n)]` a repeatable scatter.
+- **Lists:** `xs[i]`, `xs[-1]` index; Python slices `xs[1:3]`, `xs[:-1]`, `xs[4:]`, `xs[::2]`, `xs[::-1]` (bounds clamp, as in Python).
+- **Math:** `+ - * / % sqrt sin cos tan asin acos atan atan2 abs pi deg floor ceil round min max clamp pow rand(i, seed=0)`; `%` is floored as in Python (`-1 % 3` is `2`) and `rand` is a seeded hash in `[0, 1)` of whole numbers (loop index, literal seed), so `at=[(i % 3, floor(i / 3), 0) for i in range(12)]` is a grid and `at=[(rand(i, 1), rand(i, 2), 0) for i in range(n)]` a repeatable scatter.
 - **Common primitive kwargs:** `at=(x,y,z)` or `at=[(x,y,z), ...]` (batch), `z0=Z`, `rot=(rx,ry,rz)`.
 
 ### Primitives
@@ -105,7 +107,10 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
 ### Operations & Selectors
 - **Booleans:** `add(b, at=)`, `cut(b, at=)`, `intersect(b)` — `at=[...]` runs fast batch CSG.
 - **Features:**
-  - `bevel(edges, w, segs=1)` — semantic selectors: `vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `sharp`, `all` (never guess integer edge indices).
+  - `bevel(edges, w, segs=1)` — semantic selectors: `vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `sharp`, `all`, or regions `box((x0,y0,z0),(x1,y1,z1))`, `facing((x,y,z),deg=5)` (default 5°: flat faces only; pass e.g. 30 to also take rounded-bevel strips), `"mat:NAME"`, `between(a, b)` (never guess integer edge indices). A tight spot clamps only its own corners, not the whole bevel.
+  - Weighted bevel: `bevel([("vertical", 0.2), ("top_rim", 0.04), (box((0,0,0),(1,1,1)), 0.01)], segs=3)` — one width per edge group in one pass.
+  - `nudge(region, (dx,dy,dz), falloff=0, curve="smooth"|"linear", r=)` — move vertices like Blender G with proportional editing: `region` = `box(..)` (vertices inside), a face selector (`"mat:NAME"`, `facing(..)`, `top`) or a point `(x,y,z)` with radius `r=`; vertices within `falloff` follow by weight. Topology, UVs and vertex colours stay; add vertices first (segments, `sheet`, `max_edge=`) where the surface must bend.
+  - `join(b | [b, c], weld=0)` — glue touching/overlapping parts into one mesh and node without a boolean (no triangle blow-up; materials, UVs, vertex colours kept; strict mode skips the overlap check for it). `weld=1e-5` merges coincident vertices and drops face-to-face contact faces so equal touching faces close up.
   - `shell(t, open_top=true)` — hollow solid with wall thickness `t`.
   - `subsurf(levels=1, crease=false)` — Catmull-Clark subdivision (`crease=true` preserves sharp rims).
   - `extrude(faces, d)` requires a nonzero distance. Use positive `d` to extend a face or negative `d` to cut a pocket.
@@ -113,20 +118,20 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - `mirror(x|y|z)` | `pattern_linear(n, step=(dx,dy,dz))` / `array(n, step=)` | `pattern_radial(n, r=, axis=z)` / `radial(n, r=, axis=z)` | `decimate(ratio=0.5, faces=)` (QEM LOD reduction preserving watertightness)
 - **Transforms & Relational Placement:**
   - `move(x, y, z)` | `rot(rx, ry, rz)` (degrees) | `scale(sx, sy, sz)`
-  - `on(base)` (rests cleanly on top of `base`) | `align(x|y|z, min|center|max, val)` | `align_z0(z)`
+  - `on(base)` (rests cleanly on top of `base`) | `conform(target, offset=0, dir=(x,y,z), max_edge=0)` (shrinkwrap: a flat-built plate / hex cells hug `target`, thickness kept; `max_edge` cuts the part so it bends) | `align(x|y|z, min|center|max, val)` | `align_z0(z)`
 - **Materials, State & Spatial Queries:**
   - `mat("name", color=(r,g,b[,a]), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(r,g,b), emissive_strength=1.0, transmission=0.0, ior=1.5, double_sided=false, faces=)` | `color(r,g,b[,a], alpha=)`
-    - `mat("wood")` creates a default grey material. Repeat the original arguments to reuse its appearance. Sculta warns if both definitions remain on scene faces.
+    - `mat("wood")` with only a name (and `faces=`) reuses the latest `mat("wood", ...)` defined with arguments (in the script, on the part, or on a scene part). If none exists it makes a default grey one and warns.
     - Two definitions under one name keep that name on export (valid glTF, but Blender renames the second `name.001`). For a colour palette, pass or build a distinct name per colour: `def book(c, n) = box(1,1,1) | mat("book_" + n, color=c)` — `+` joins strings and numbers (`"tile_" + i` → `tile_0`).
     - Colors are display **sRGB** (`0..1`) and automatically converted to linear RGB in glTF `.glb` export (matching Sculta's PNG preview).
-    - Use `alpha=0.25` (or `opacity=0.25` / 4-tuple `color=(1,1,1,0.25)`) for translucent steam/smoke/tinted glass (`alphaMode: "BLEND"` in `.glb`), `transmission=0.85, ior=1.33` for refractive water/glass (`KHR_materials_transmission`), and `emissive=(1.0, 0.78, 0.45), emissive_strength=2.0` for glowing lamps/shoji/screens.
+    - Use `alpha=0.25` (or `opacity=0.25` / 4-tuple `color=(1,1,1,0.25)`) for translucent steam/smoke/tinted glass (`alphaMode: "BLEND"` in `.glb`), `transmission=0.85, ior=1.33` for refractive water/glass (`KHR_materials_transmission`) — `look`/`render` blend both, so glass and screens show what is behind, and `emissive=(1.0, 0.78, 0.45), emissive_strength=2.0` for glowing lamps/shoji/screens.
   - `del("name")` — remove a named part from the scene.
   - `section(part, z)` — returns 2D cross-section loop count & area at plane `Z`.
   - `clearance(a, b)` — returns exact minimum 3D distance between parts `a` and `b`.
 - **Advanced Topics (load via `sculta spec --topic <name>` or MCP `inspect({ topic })`):**
-  - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)`
-  - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=)`
-  - `uv` covers `smooth(angle=35)`, `flat()`, `unwrap()`, `tangents()`, `vcolor(color=(0.2,0.5,0.8))` (GLB `COLOR_0`) and `decimate(ratio=)`.
+  - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)` (lattice keeps the tri count; `max_edge=` to refine)
+  - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=, up=(x,y,z), frame="rmf"|"up", roll=deg)`
+  - `uv` covers `smooth(angle=35)`, `flat()`, `unwrap()`, `tangents()`, `vcolor(color=(0.2,0.5,0.8))` (GLB `COLOR_0`), `decimate(ratio=)` and the bakes `bake_ao`, `bake_wear`, `bake_ao_tex(size=)` and `bake_normal(from="High", to="Low", size=1024, cage=0.01)` (normal map of a detailed part onto a medium-poly one, glTF `normalTexture`; the high part is bake-only).
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`
   - `scene` covers parent nodes (`part | group("roof/panels")`), `pivot("base")` and copies sharing one mesh (`inst(_tile, at=[(0,0,0),(2,0,0)], group="roof/panels")`). Export all copies with `--scene` / `scene: true` across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`
 

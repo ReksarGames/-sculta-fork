@@ -221,7 +221,10 @@ fn a_3_by_4_grid_from_one_comprehension() {
 fn new_function_names_stay_usable_as_variables_and_parts_like_sqrt() {
     for name in ["sqrt", "floor", "ceil", "round", "min", "max", "clamp", "pow"] {
         // A macro cannot take a built-in name, as on main for sqrt...
-        assert_eq!(err(&format!("def {name}(x) = x")), format!("line 1: cannot redefine built-in '{name}'"));
+        assert_eq!(
+            err(&format!("def {name}(x) = x")),
+            format!("line 1: cannot redefine built-in '{name}' (it is a built-in op/function); pick a prefixed name such as 'my_{name}' or 'k_{name}'")
+        );
         // ...but a variable or a part can, and a call still reaches the built-in.
         let s = run(&format!("{name} = 4\nv = {name}\n{name}_part = box(1, 1, 1)\n{name} = box(1, 1, 1)")).unwrap();
         assert_eq!(s.get_scalar("v"), Some(4.0), "{name}");
@@ -358,7 +361,7 @@ fn a_rand_scatter_gives_the_same_scene_every_time() {
 
 #[test]
 fn rand_is_reserved_and_checks_its_arguments_like_its_neighbours() {
-    assert_eq!(err("def rand(i) = i"), "line 1: cannot redefine built-in 'rand'");
+    assert!(err("def rand(i) = i").starts_with("line 1: cannot redefine built-in 'rand'"));
     assert_num_in("rand = 2\nv = rand(rand) * 0 + rand", 2.0);
     assert_eq!(err("v = rand(1, 2, 3)"), "line 1: rand(): takes at most 2 positional argument(s), got 3; keywords: i, seed");
     let typo = err("v = rand(1, sed=2)");

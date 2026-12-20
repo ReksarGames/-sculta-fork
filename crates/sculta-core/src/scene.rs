@@ -91,7 +91,7 @@ impl CachedPart {
 
     fn overlap_check(&self) -> OverlapCheck {
         *self.overlap.get_or_init(|| {
-            if self.inv.components > 1 {
+            if self.inv.components > 1 && !self.mesh.glued {
                 crate::boolean::check_overlapping_components(&self.mesh)
             } else {
                 OverlapCheck::Clear
@@ -105,6 +105,9 @@ impl CachedPart {
 
     fn self_ix_check(&self) -> OverlapCheck {
         *self.self_ix.get_or_init(|| {
+            if self.mesh.glued {
+                return OverlapCheck::Clear;
+            }
             crate::boolean::check_self_intersections(
                 &self.mesh,
                 crate::boolean::SELF_INTERSECTION_BUDGET,
@@ -150,6 +153,8 @@ struct SceneSnapshot {
     group_pivots: BTreeMap<String, Pivot>,
     group_frames: Arc<crate::import::GroupFrames>,
     instances: BTreeMap<String, Vec<SceneInstance>>,
+    occluders: BTreeMap<String, Arc<PolyMesh>>,
+    refimages: BTreeMap<String, crate::render::look::RefImage>,
     scalars: BTreeMap<String, f64>,
     consumed_operands: BTreeSet<String>,
     part_order: Vec<String>,
@@ -197,6 +202,11 @@ pub struct Scene {
     group_pivots: BTreeMap<String, Pivot>,
     group_frames: Arc<crate::import::GroupFrames>,
     instances: BTreeMap<String, Vec<SceneInstance>>,
+    /// Bake-only occluders (`occluder()`): cast AO in `bake_ao`/`bake_ao_tex`, never exported or refined.
+    occluders: BTreeMap<String, Arc<PolyMesh>>,
+    /// Viewport-only reference image planes (`refimage()`), one per view: drawn by the look
+    /// renderer, never exported, baked or linted.
+    refimages: BTreeMap<String, crate::render::look::RefImage>,
     scalars: BTreeMap<String, f64>,
     consumed_operands: BTreeSet<String>,
     /// Live part names in assignment order, newest last.
@@ -215,6 +225,9 @@ pub struct Scene {
     boolean_approximate: bool,
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
+    /// Folder of the script being run: relative `load()` / `texture=` paths resolve against it
+    /// (not the working directory). `None` keeps them relative to the working directory.
+    pub script_dir: Option<std::path::PathBuf>,
     /// Additional allowed root directories for filesystem imports (e.g. repeatable MCP `--root`).
     /// Boxed to keep `Scene` compact in enums (`LoadedGeometry` / `LoadedCadInput`).
     fs_import_roots: Option<Box<[std::path::PathBuf]>>,
@@ -249,6 +262,8 @@ impl Scene {
             group_pivots: BTreeMap::new(),
             group_frames: Arc::default(),
             instances: BTreeMap::new(),
+            occluders: BTreeMap::new(),
+            refimages: BTreeMap::new(),
             scalars: BTreeMap::new(),
             consumed_operands: BTreeSet::new(),
             part_order: Vec::new(),
@@ -263,6 +278,7 @@ impl Scene {
             boolean_approximate: false,
             allow_fs_import: true,
             fs_import_root: None,
+            script_dir: None,
             fs_import_roots: None,
             max_faces_per_part: 200_000,
             max_statements: 4_096,
@@ -424,7 +440,14 @@ impl Scene {
     }
 
     fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {
-        let target = Path::new(path_or_key);
+        let joined;
+        let target = match &self.script_dir {
+            Some(dir) if Path::new(path_or_key).is_relative() => {
+                joined = dir.join(path_or_key);
+                joined.as_path()
+            }
+            _ => Path::new(path_or_key),
+        };
         if !self.allow_fs_import {
             if let Some(hint) = target.extension().and_then(|s| s.to_str()).and_then(crate::import::step_import_hint) {
                 return Err(format!(
@@ -506,6 +529,34 @@ impl Scene {
         self.read_scene_parts(path_or_key, yup, None, &mut GlbImportWarnings::default())
     }
 
+    /// Read a PNG or JPEG for a material texture (an uploaded asset key, or a file under the
+    /// import roots). The bytes are embedded unchanged in the GLB, so they are never decoded.
+    /// With `embed = false` a file (not an uploaded asset) is referenced by URI instead.
+    pub fn load_texture(&self, path: &str, embed: bool) -> Result<crate::mesh::Texture, String> {
+        let mut uri = None;
+        let bytes: Vec<u8> = match self.assets.get(path) {
+            Some(b) => b.to_vec(),
+            None => {
+                let file = self.resolve_import_path(path)?;
+                let bytes = std::fs::read(&file).map_err(|e| format!("cannot read texture '{path}': {e}"))?;
+                if !embed {
+                    let abs = std::fs::canonicalize(&file).map_err(|e| format!("cannot resolve texture '{path}': {e}"))?;
+                    uri = Some(Arc::from(abs.as_path()));
+                }
+                bytes
+            }
+        };
+        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else {
+            return Err(format!("texture '{path}' is not a PNG or JPEG (the only images glTF 2.0 core allows)"));
+        };
+        let name = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        Ok(crate::mesh::Texture { name, mime, data: bytes.into(), sampler: [0; 4], uri })
+    }
+
     fn glb_source(&self, path: &str) -> Result<std::borrow::Cow<'_, [u8]>, String> {
         if let Some(bytes) = self.assets.get(path) {
             return Ok(std::borrow::Cow::Borrowed(bytes));
@@ -526,6 +577,9 @@ impl Scene {
         if scale != 1.0 {
             for (_, _, mesh) in &mut parts {
                 mesh.scale(Vec3::new(scale, scale, scale));
+                if let Some(crate::mesh::Pivot::Point(p)) = &mut mesh.pivot {
+                    *p = p.map(|c| c * scale);
+                }
             }
         }
         Ok(parts)
@@ -765,6 +819,16 @@ impl Scene {
         crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
     }
 
+    /// Close-up of one part in its scene context: perspective camera framed on `part`'s bounds
+    /// from `view` (`"az,el"` degrees or a named view), `zoom` times closer than a full fit.
+    pub fn render_focus_bytes(&self, part: &str, size: usize, view: &str, zoom: f64) -> Result<Vec<u8>, SceneError> {
+        let bb = self.get_part(part)?.aabb();
+        let (az, el) = crate::render::parse_focus_view(view).map_err(SceneError::OpFailed)?;
+        let cam = crate::render::focus_camera(&bb, az, el, zoom, size).map_err(SceneError::OpFailed)?;
+        let mesh = self.merged_scene_mesh()?;
+        crate::render::render_camera_png_bytes(&mesh, &cam).map_err(SceneError::OpFailed)
+    }
+
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene directly to in-memory bytes.
     pub fn render_preview_scene_bytes(&self, size: usize) -> Result<Vec<u8>, SceneError> {
         let mesh = self.merged_scene_mesh()?;
@@ -822,12 +886,18 @@ impl Scene {
 
     // The flag belongs to the scene history. Attaching it to a node would
     // wrongly imply that we know which individual parts were affected.
+    // A Y-up scene is written as authored (writer `yup` off), which is spec Y-up: say so.
     fn mark_approximate_glb(&self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-        if !self.boolean_approximate {
+        if !self.boolean_approximate && !self.export_settings.y_up {
             return Ok(bytes);
         }
         crate::export_opts::patch_glb_json(&bytes, |root| {
-            root["asset"]["extras"]["boolean_approximate"] = serde_json::Value::Bool(true);
+            if self.boolean_approximate {
+                root["asset"]["extras"]["boolean_approximate"] = serde_json::Value::Bool(true);
+            }
+            if self.export_settings.y_up {
+                root["asset"]["extras"]["sculta_yup"] = serde_json::Value::Bool(true);
+            }
         })
     }
 
@@ -861,7 +931,8 @@ impl Scene {
 
     /// glTF writer options for this scene: model unit plus the scene's export settings.
     pub fn glb_options(&self, yup: bool) -> GlbOptions {
-        GlbOptions::new(yup, self.unit).with_settings(self.export_settings)
+        // Y-up scene coordinates are already glTF's: no axis swap.
+        GlbOptions::new(yup && !self.export_settings.y_up, self.unit).with_settings(self.export_settings)
     }
 
     /// Export the selected or last modified part as GLB, preserving its name.
@@ -896,6 +967,8 @@ impl Scene {
         opts: GlbSceneOptions,
     ) -> Result<Vec<u8>, SceneError> {
         self.require_unperturbed_session()?;
+        let mut opts = opts;
+        opts.yup &= !self.export_settings.y_up;
         // Each part is written relative to its pivot (its own, else the scene default) and its node
         // is moved there, so world placement is unchanged. Instances keep their prototype's origin.
         let prepared: Vec<(Arc<PolyMesh>, crate::math::Vec3)> = self
@@ -927,16 +1000,33 @@ impl Scene {
         // Deduplication re-derives each node's transform from a shared prototype, which would move
         // the node origin off the pivot that was asked for, so a scene that uses pivots keeps one
         // mesh per part. Explicit `inst(...)` instances still share their prototype.
-        let mut opts = opts;
         if self.export_settings.pivot != crate::mesh::Pivot::Origin
             || self
                 .parts
                 .values()
                 .any(|e| e.mesh.pivot.is_some() || !e.mesh.decal_anchors().is_empty())
+            // Baked uv2 charts are unique per part: a shared prototype would reuse one part's texels.
+            || self.parts.values().any(|e| e.mesh.faces.first().is_some_and(|f| !f.uv2.is_empty()))
         {
             opts.deduplicate = false;
         }
-        let glb = crate::export::write_grouped_scene_glb(&nodes, self.unit, opts, &self.group_transforms())
+        // A part with children (its own path used as a group) becomes their glTF parent: its pivot
+        // is their frame, so children are written relative to the parent's origin.
+        let part_paths: Vec<(String, crate::math::Vec3)> = self
+            .parts
+            .keys()
+            .zip(&prepared)
+            .map(|(name, (_, pivot))| (self.part_node_path(name), *pivot))
+            .filter(|(path, _)| self.has_children_under(path))
+            .collect();
+        let mut frames = self.group_transforms();
+        for (path, pivot) in &part_paths {
+            frames.insert(path.as_str(), Trs::from_translation(*pivot));
+        }
+        if !part_paths.is_empty() {
+            opts.deduplicate = false;
+        }
+        let glb = crate::export::write_grouped_scene_glb(&nodes, self.unit, opts, &frames)
             .map_err(SceneError::OpFailed)?;
         let extras: Vec<(&str, serde_json::Value)> = self
             .parts
@@ -996,6 +1086,7 @@ impl Scene {
         out.max_faces_per_part = 0;
         out.allow_fs_import = self.allow_fs_import;
         out.fs_import_root = self.fs_import_root.clone();
+        out.script_dir = self.script_dir.clone();
         out.fs_import_roots = self.fs_import_roots.clone();
         out.max_statements = self.max_statements;
         out.assets = self.assets.clone();
@@ -1115,8 +1206,11 @@ impl Scene {
                 Ok(len)
             }
             "glb" | "obj" | "3mf" | "stl" | "step" | "stp" | "png" | "svg" => {
-                let bytes = self.export_scene_bytes(&ext)?;
+                let bytes = crate::export::with_glb_dir(path, || self.export_scene_bytes(&ext))?;
                 std::fs::write(path, &bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
+                if ext == "glb" {
+                    self.write_baked_sidecars(path)?;
+                }
                 Ok(bytes.len())
             }
             _ => Err(SceneError::OpFailed(
@@ -1127,6 +1221,30 @@ impl Scene {
                 ),
             )),
         }
+    }
+
+    /// After `bake_ao_tex`/`bake_normal`: write `<stem>_ao.png`, `<stem>_wear.png` (uv2 layout) and
+    /// `<stem>_normal.png` (uv layout) next to a GLB.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_baked_sidecars(&self, glb: &Path) -> Result<(), SceneError> {
+        let mats = self.parts.values().flat_map(|e| e.mesh.materials.iter());
+        let mut ao = None;
+        let mut wear = None;
+        let mut normal = None;
+        for m in mats {
+            ao = ao.or(m.occlusion_tex.as_ref());
+            wear = wear.or(m.wear_tex.as_ref());
+            normal = normal.or(m.normal_tex.as_ref());
+        }
+        let stem = glb.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+        for (tex, suffix) in [(ao, "ao"), (wear, "wear"), (normal, "normal")] {
+            if let Some(t) = tex {
+                let out = glb.with_file_name(format!("{stem}_{suffix}.png"));
+                std::fs::write(&out, &t.data)
+                    .map_err(|e| SceneError::OpFailed(format!("write {}: {e}", out.display())))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn part_names(&self) -> Vec<String> {
@@ -1172,6 +1290,8 @@ impl Scene {
             group_pivots: self.group_pivots.clone(),
             group_frames: Arc::clone(&self.group_frames),
             instances: self.instances.clone(),
+            occluders: self.occluders.clone(),
+            refimages: self.refimages.clone(),
             scalars: self.scalars.clone(),
             consumed_operands: self.consumed_operands.clone(),
             part_order: self.part_order.clone(),
@@ -1189,6 +1309,8 @@ impl Scene {
         self.group_pivots = snap.group_pivots;
         self.group_frames = snap.group_frames;
         self.instances = snap.instances;
+        self.occluders = snap.occluders;
+        self.refimages = snap.refimages;
         self.scalars = snap.scalars;
         self.consumed_operands = snap.consumed_operands;
         self.part_order = snap.part_order;
@@ -1399,6 +1521,10 @@ impl Scene {
                 ),
             });
         }
+        if mesh.glued {
+            // join() keeps touching/overlapping shells on purpose; the manifold checks above still apply.
+            return Ok((Some(OverlapCheck::Clear), None));
+        }
         let overlap = if inv.components > 1 {
             crate::boolean::check_overlapping_components(mesh)
         } else {
@@ -1595,9 +1721,10 @@ impl Scene {
     pub fn remove_part(&mut self, name: &str) -> Result<(), SceneError> {
         let removed_part = self.parts.remove(name).is_some();
         let removed_inst = self.instances.remove(name).is_some();
+        let removed_occ = self.occluders.remove(name).is_some();
         self.part_groups.remove(name);
         self.consumed_operands.remove(name);
-        if removed_part || removed_inst {
+        if removed_part || removed_inst || removed_occ {
             if removed_part {
                 self.part_order.retain(|part| part != name);
             }
@@ -1642,6 +1769,292 @@ impl Scene {
         self.parts.insert(target, Arc::new(next));
         self.revision += 1;
         Ok(())
+    }
+
+    /// Store `mesh` as a bake-only occluder named `name`, replacing a part of that name (the part
+    /// leaves the scene: it is no longer exported, rendered or refined).
+    pub fn set_occluder(&mut self, name: String, mesh: PolyMesh) {
+        if self.parts.contains_key(&name) {
+            let _ = self.remove_part(&name);
+        }
+        self.occluders.insert(name, Arc::new(mesh));
+        self.revision += 1;
+    }
+
+    /// Add or replace the reference image plane for its view (viewport only).
+    pub fn set_refimage(&mut self, r: crate::render::look::RefImage) {
+        self.refimages.insert(r.view.clone(), r);
+        self.revision += 1;
+    }
+
+    /// Reference image planes, by view name.
+    pub fn refimages(&self) -> Vec<&crate::render::look::RefImage> {
+        self.refimages.values().collect()
+    }
+
+    /// Named meshes for the look renderer: parts in assignment order, then each instance set
+    /// merged into one entry under its name.
+    pub fn look_parts(&self) -> Result<Vec<(String, Arc<PolyMesh>)>, SceneError> {
+        self.require_unperturbed_session()?;
+        let mut out: Vec<(String, Arc<PolyMesh>)> = self
+            .part_order
+            .iter()
+            .filter_map(|n| self.parts.get(n).map(|p| (n.clone(), Arc::clone(&p.mesh))))
+            .collect();
+        for (name, list) in &self.instances {
+            let mut acc: Option<PolyMesh> = None;
+            for inst in list {
+                let m = inst.trs.transform_mesh(&inst.mesh);
+                match &mut acc {
+                    None => acc = Some(m),
+                    Some(a) => a.append_mesh(&m),
+                }
+            }
+            if let Some(m) = acc {
+                out.push((name.clone(), Arc::new(m)));
+            }
+        }
+        if out.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        Ok(out)
+    }
+
+    /// [`Scene::look_parts`] as the renderer sees them: without the `hide` parts (unknown names
+    /// are an error) and, in a Y-up scene, turned to Sculta's Z-up so views match glTF/Godot.
+    pub fn view_parts(&self, hide: &[String]) -> Result<Vec<(String, Arc<PolyMesh>)>, SceneError> {
+        let mut named = self.look_parts()?;
+        for h in hide {
+            if !named.iter().any(|(n, _)| n == h) {
+                let all: Vec<&str> = named.iter().map(|(n, _)| n.as_str()).collect();
+                return Err(SceneError::UnknownPart(h.clone(), all.join(", ")));
+            }
+        }
+        named.retain(|(n, _)| !hide.contains(n));
+        if named.is_empty() {
+            return Err(SceneError::OpFailed("hide: every part is hidden, nothing to draw".into()));
+        }
+        if self.export_settings.y_up {
+            for (_, m) in &mut named {
+                let mut r = (**m).clone();
+                r.verts.iter_mut().for_each(|v| *v = y_up_to_z_up(*v));
+                *m = Arc::new(r);
+            }
+        }
+        Ok(named)
+    }
+
+    /// Render the scene with the look renderer (textures, any camera, overlays, reference
+    /// planes). `o.meters_per_unit` is taken from the scene unit.
+    pub fn look(&self, o: &crate::render::look::RenderOptions) -> Result<crate::render::look::Image, SceneError> {
+        self.look_with(o, None, None)
+    }
+
+    /// Contact sheet of `tiles` (e.g. `"34,left,front,top,back"`), each tile `o.width` x `o.height`.
+    pub fn look_sheet(&self, tiles: &str, o: &crate::render::look::RenderOptions) -> Result<crate::render::look::Image, SceneError> {
+        self.look_with(o, Some(tiles), None)
+    }
+
+    /// [`Scene::look`] / [`Scene::look_sheet`] (with `tiles`), drawing only the part `only`
+    /// when given (isolation; the reference planes stay).
+    pub fn look_with(
+        &self,
+        o: &crate::render::look::RenderOptions,
+        tiles: Option<&str>,
+        only: Option<&str>,
+    ) -> Result<crate::render::look::Image, SceneError> {
+        use crate::render::look::{render_look, render_sheet, LookPart};
+        let mut named = self.view_parts(&o.hide)?;
+        if let Some(p) = only {
+            if !named.iter().any(|(n, _)| n == p) {
+                let all: Vec<&str> = named.iter().map(|(n, _)| n.as_str()).collect();
+                return Err(SceneError::UnknownPart(p.to_string(), all.join(", ")));
+            }
+            named.retain(|(n, _)| n == p);
+        }
+        let parts: Vec<LookPart<'_>> = named.iter().map(|(n, m)| LookPart { name: n, mesh: m }).collect();
+        let mut refs: Vec<_> = self.refimages.values().cloned().collect();
+        if self.export_settings.y_up {
+            for r in &mut refs {
+                r.center = r.center.map(|c| y_up_to_z_up(Vec3::from_array(c)).to_array());
+            }
+        }
+        let mut o = o.clone();
+        o.meters_per_unit = self.unit.meters_per_unit();
+        match tiles {
+            Some(t) => render_sheet(&parts, &refs, t, &o),
+            None => render_look(&parts, &refs, &o),
+        }
+        .map_err(SceneError::OpFailed)
+    }
+
+    /// Names of the bake-only occluders.
+    pub fn occluder_names(&self) -> Vec<&str> {
+        self.occluders.keys().map(String::as_str).collect()
+    }
+
+    /// Bake scene-aware vertex colors into every named part: `ao` multiplies ray-traced AO into RGB,
+    /// `wear` writes the edge-wear mask into alpha. Instances occlude but keep their own colors.
+    /// The surface is unchanged (AO refinement only splits edges in place), so certificates carry
+    /// over; invariants are recounted for refined parts. Returns the baked part names and the AO
+    /// refinement stats (same order; empty without `ao`).
+    pub fn bake_parts(
+        &mut self,
+        ao: Option<&crate::bake::AoParams>,
+        wear: Option<&crate::bake::WearParams>,
+    ) -> Result<(Vec<String>, crate::bake::AoRefineStats), SceneError> {
+        // Collider-only nodes (`collider()`) are invisible in game: neither baked nor occluding,
+        // else a hull around a part would cap the rays leaving its own concave surfaces.
+        let names: Vec<String> =
+            self.parts.keys().filter(|n| !n.ends_with("colonly")).cloned().collect();
+        let mut meshes: Vec<PolyMesh> = names.iter().map(|n| (*self.parts[n].mesh).clone()).collect();
+        let inst_meshes: Vec<PolyMesh> =
+            self.instances.values().flatten().map(|i| i.trs.transform_mesh(&i.mesh)).collect();
+        let inst_refs: Vec<&PolyMesh> =
+            inst_meshes.iter().chain(self.occluders.values().map(|m| &**m)).collect();
+        let mut added = crate::bake::AoRefineStats::default();
+        if let Some(p) = ao {
+            added = crate::bake::bake_ao(&mut meshes, &inst_refs, p).map_err(SceneError::OpFailed)?;
+        }
+        if let Some(p) = wear {
+            crate::bake::bake_wear(&mut meshes, &inst_refs, p).map_err(SceneError::OpFailed)?;
+        }
+        for (name, mesh) in names.iter().zip(meshes) {
+            let entry = Arc::clone(&self.parts[name]);
+            let inv = if mesh.faces.len() == entry.mesh.faces.len() {
+                entry.inv.clone()
+            } else {
+                crate::invariants::MeshInvariants::compute(&mesh)
+            };
+            let next = CachedPart::new(
+                Arc::new(mesh),
+                inv,
+                entry.certs,
+                entry.overlap.get().copied(),
+                entry.self_ix.get().copied(),
+            );
+            self.parts.insert(name.clone(), Arc::new(next));
+        }
+        self.revision += 1;
+        Ok((names, added))
+    }
+
+    /// Give UVs to faces of textured materials that have none (glTF cannot sample an image
+    /// without `TEXCOORD_0`, so the image would be dropped): a `uvbox()` projection on just
+    /// those faces. Returns `(part, material, faces)` for each fix, to warn about.
+    pub fn uvbox_untextured_faces(&mut self) -> Vec<(String, String, usize)> {
+        let mut fixed = Vec::new();
+        let names: Vec<String> = self.parts.keys().cloned().collect();
+        for name in names {
+            let entry = Arc::clone(&self.parts[&name]);
+            let m = &entry.mesh;
+            let bare: Vec<usize> = (0..m.faces.len())
+                .filter(|&fi| {
+                    let f = &m.faces[fi];
+                    f.uvs.len() != f.verts.len()
+                        && m.materials.get(f.mat_id as usize).is_some_and(|mat| mat.base_color_tex.is_some())
+                })
+                .collect();
+            if bare.is_empty() {
+                continue;
+            }
+            let mut mesh = (**m).clone();
+            for (mi, mat) in mesh.materials.iter().enumerate() {
+                let n = bare.iter().filter(|&&fi| mesh.faces[fi].mat_id as usize == mi).count();
+                if n > 0 {
+                    fixed.push((name.clone(), mat.name.clone(), n));
+                }
+            }
+            crate::uv::uv_box(&mut mesh, [1.0; 2], [0.0; 2], Some(&bare));
+            let next = CachedPart::new(
+                Arc::new(mesh),
+                entry.inv.clone(),
+                entry.certs,
+                entry.overlap.get().copied(),
+                entry.self_ix.get().copied(),
+            );
+            self.parts.insert(name, Arc::new(next));
+        }
+        if !fixed.is_empty() {
+            self.revision += 1;
+        }
+        fixed
+    }
+
+    /// Texture bake over every named part (`bake_ao_tex`): generated `uv2` atlas, AO as glTF
+    /// `occlusionTexture`, wear mask next to the exported GLB. Geometry is unchanged.
+    pub fn bake_parts_tex(
+        &mut self,
+        params: &crate::texbake::TexBakeParams,
+    ) -> Result<crate::texbake::TexBakeStats, SceneError> {
+        // Collider-only nodes are invisible in game: neither baked nor occluding (see bake_parts).
+        let names: Vec<String> =
+            self.parts.keys().filter(|n| !n.ends_with("colonly")).cloned().collect();
+        if names.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        let mut meshes: Vec<PolyMesh> = names.iter().map(|n| (*self.parts[n].mesh).clone()).collect();
+        let inst_meshes: Vec<PolyMesh> =
+            self.instances.values().flatten().map(|i| i.trs.transform_mesh(&i.mesh)).collect();
+        let inst_refs: Vec<&PolyMesh> =
+            inst_meshes.iter().chain(self.occluders.values().map(|m| &**m)).collect();
+        let stats = crate::texbake::bake_ao_tex(&mut meshes, &inst_refs, params)
+            .map_err(SceneError::OpFailed)?;
+        for (name, mesh) in names.iter().zip(meshes) {
+            let entry = Arc::clone(&self.parts[name]);
+            let next = CachedPart::new(
+                Arc::new(mesh),
+                entry.inv.clone(),
+                entry.certs,
+                entry.overlap.get().copied(),
+                entry.self_ix.get().copied(),
+            );
+            self.parts.insert(name.clone(), Arc::new(next));
+        }
+        self.revision += 1;
+        Ok(stats)
+    }
+
+    /// Normal-map bake (`bake_normal`): high parts `from` (or occluders) onto low parts `to`, which
+    /// get `uvs` (atlas unless `own_uv`) and `normal_tex`. The high parts leave the scene (bake-only).
+    pub fn bake_normal_parts(
+        &mut self,
+        from: &[String],
+        to: &[String],
+        params: &crate::texbake::NormalBakeParams,
+    ) -> Result<crate::texbake::NormalBakeStats, SceneError> {
+        if let Some(n) = from.iter().find(|n| to.contains(n)) {
+            return Err(SceneError::OpFailed(format!("'{n}' is both the high (from) and the low (to) part")));
+        }
+        let mut highs = Vec::new();
+        for n in from {
+            match self.occluders.get(n) {
+                Some(m) => highs.push(Arc::clone(m)),
+                None => highs.push(Arc::new((**self.get_part(n)?).clone())),
+            }
+        }
+        let mut lows = Vec::new();
+        for n in to {
+            lows.push((**self.get_part(n)?).clone());
+        }
+        let refs: Vec<&PolyMesh> = highs.iter().map(|m| &**m).collect();
+        let stats = crate::texbake::bake_normal_tex(&mut lows, &refs, params).map_err(SceneError::OpFailed)?;
+        for (name, mesh) in to.iter().zip(lows) {
+            let entry = Arc::clone(&self.parts[name]);
+            let next = CachedPart::new(
+                Arc::new(mesh),
+                entry.inv.clone(),
+                entry.certs,
+                entry.overlap.get().copied(),
+                entry.self_ix.get().copied(),
+            );
+            self.parts.insert(name.clone(), Arc::new(next));
+        }
+        for n in from {
+            self.remove_part(n)?;
+        }
+        self.revision += 1;
+        Ok(stats)
     }
 
     fn group_path(group: &str) -> String {
@@ -1699,7 +2112,9 @@ impl Scene {
             }
         }
         for (path, pivot) in &self.group_pivots {
-            let origin = pivot.resolve_bounds(|| bounds.get(path.as_str()).copied().unwrap_or_else(Aabb::empty));
+            let origin = crate::export_opts::resolve_pivot(*pivot, &self.export_settings, || {
+                bounds.get(path.as_str()).copied().unwrap_or_else(Aabb::empty)
+            });
             frames.entry(path.as_str()).or_insert(Trs::IDENTITY).translation = [origin.x, origin.y, origin.z];
         }
         frames
@@ -1711,6 +2126,20 @@ impl Scene {
         let clean = Self::group_path(group.as_ref());
         let mut found = false;
         if self.parts.contains_key(name) {
+            // Children parented to this part follow it to its new path.
+            let old_path = self.part_node_path(name);
+            let new_path = if clean.is_empty() { name.to_string() } else { format!("{clean}/{name}") };
+            if old_path != new_path {
+                let repath = |g: &mut String| {
+                    if let Some(rest) = g.strip_prefix(&old_path) {
+                        if rest.is_empty() || rest.starts_with('/') {
+                            *g = format!("{new_path}{rest}");
+                        }
+                    }
+                };
+                self.part_groups.values_mut().for_each(repath);
+                self.instances.values_mut().flatten().filter_map(|i| i.group.as_mut()).for_each(repath);
+            }
             self.consumed_operands.remove(name);
             if clean.is_empty() {
                 self.part_groups.remove(name);
@@ -1734,6 +2163,34 @@ impl Scene {
         }
         self.revision += 1;
         Ok(())
+    }
+
+    /// Node path of a part (`group/name`), which is also the group path of its mesh children.
+    pub fn part_node_path(&self, name: &str) -> String {
+        match self.part_group(name) {
+            Some(group) => format!("{group}/{name}"),
+            None => name.to_string(),
+        }
+    }
+
+    fn has_children_under(&self, path: &str) -> bool {
+        let under = |g: &str| g == path || g.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'));
+        self.part_groups.values().any(|g| under(g))
+            || self.instances.values().flatten().any(|i| i.group.as_deref().is_some_and(under))
+    }
+
+    /// Make part `child` a glTF child of part `parent`: its node is written under the parent's mesh
+    /// node, relative to the parent's pivot. Regrouping the parent later carries its children along.
+    pub fn set_part_parent(&mut self, child: &str, parent: &str) -> Result<(), SceneError> {
+        if !self.parts.contains_key(parent) {
+            return Err(SceneError::UnknownPart(parent.to_string(), self.part_list_str()));
+        }
+        let path = self.part_node_path(parent);
+        let own = self.part_node_path(child);
+        if child == parent || path == own || path.starts_with(&format!("{own}/")) {
+            return Err(SceneError::OpFailed(format!("parent: '{parent}' is '{child}' or its descendant")));
+        }
+        self.set_part_group(child, path)
     }
 
     /// Look up the hierarchical group path assigned to a named part, if any.
@@ -2254,7 +2711,7 @@ impl Scene {
                 .get(p)
                 .ok_or_else(|| SceneError::UnknownPart(p.to_string(), self.part_list_str()))?;
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb")) {
-                let bytes = self.export_part_glb_bytes(Some(p))?;
+                let bytes = crate::export::with_glb_dir(path, || self.export_part_glb_bytes(Some(p)))?;
                 std::fs::write(path, bytes)
                     .map_err(|e| SceneError::OpFailed(format!("create {}: {e}", path.display())))?;
             } else {
@@ -2522,7 +2979,7 @@ impl Scene {
     /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
     pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
         use crate::invariants::{lint_part, LintFinding, LintReport, LintSeverity};
-        use crate::spatial::{classify_contact, ContactKind, PartContact};
+        use crate::spatial::{aabb_overlap, classify_contact, seated_depth, ContactKind, PartContact};
 
         let mut findings: Vec<LintFinding> = Vec::new();
         if self.boolean_approximate {
@@ -2556,6 +3013,7 @@ impl Scene {
                 &entry.inv,
                 entry.mesh.placement_count,
                 || entry.sealed_cavities(),
+                || crate::boolean::describe_shells(&entry.mesh),
                 total_objs,
                 opts,
                 &mut findings,
@@ -2592,6 +3050,7 @@ impl Scene {
                     &inv,
                     first.mesh.placement_count,
                     cavities,
+                    || crate::boolean::describe_shells(&first.mesh),
                     total_objs,
                     opts,
                     &mut findings,
@@ -2630,6 +3089,10 @@ impl Scene {
 
         let mut entries = Vec::with_capacity(total_parts + self.total_instance_count());
         for &(name, part) in &active_parts {
+            // Godot collision helpers overlap their visual part by design.
+            if is_collider_name(name) {
+                continue;
+            }
             entries.push(ContactMesh {
                 name,
                 source: &part.mesh,
@@ -2678,6 +3141,9 @@ impl Scene {
                 |t| t.max(1e-12),
             )
         };
+        let seat_tolerance = opts
+            .seat_tolerance
+            .unwrap_or(0.003 / self.unit.meters_per_unit());
         const PAIR_BUDGET: usize = 4096;
         const COUNT_PROBE_LIMIT: usize = 65_536;
         let mut candidate_pairs: Vec<(usize, usize)> = Vec::new();
@@ -2730,12 +3196,18 @@ impl Scene {
         for (ia, ib) in candidate_pairs {
             let a = &entries[ia];
             let b = &entries[ib];
-            let (kind, dist) = classify_contact(
+            let (mut kind, mut dist) = classify_contact(
                 a.mesh(),
                 b.mesh(),
                 opts.grazing_ratio,
                 opts.contact_tolerance,
             );
+            if kind == ContactKind::Intersecting {
+                if let Some(depth) = seated_depth(a.mesh(), b.mesh(), seat_tolerance) {
+                    kind = ContactKind::Seated;
+                    dist = depth;
+                }
+            }
             if kind != ContactKind::Disjoint || opts.report_disjoint {
                 contacts.push(PartContact {
                     a: a.name.into(),
@@ -2745,11 +3217,26 @@ impl Scene {
                 });
             }
             match kind {
-                ContactKind::Intersecting => findings.push(LintFinding {
-                    severity: LintSeverity::Warn,
-                    code: "PART_INTERSECTION".into(),
+                ContactKind::Intersecting => {
+                    let ov = aabb_overlap(&a.mesh().aabb(), &b.mesh().aabb());
+                    let (c, sz) = (ov.center(), ov.size());
+                    findings.push(LintFinding {
+                        severity: LintSeverity::Warn,
+                        code: "PART_INTERSECTION".into(),
+                        part: format!("{}<->{}", a.name, b.name),
+                        message: format!(
+                            "parts volumetrically interpenetrate (add clearance or boolean-union); bbox overlap c=({:.4},{:.4},{:.4}) size=({:.4},{:.4},{:.4})",
+                            c.x, c.y, c.z, sz.x, sz.y, sz.z
+                        ),
+                    })
+                }
+                ContactKind::Seated => findings.push(LintFinding {
+                    severity: LintSeverity::Info,
+                    code: "SEATED".into(),
                     part: format!("{}<->{}", a.name, b.name),
-                    message: "parts volumetrically interpenetrate (add clearance or boolean-union)".into(),
+                    message: format!(
+                        "seated {dist:.4} deep (<= seat tolerance {seat_tolerance}); fine for a mounted part"
+                    ),
                 }),
                 ContactKind::NearGap => findings.push(LintFinding {
                     severity: LintSeverity::Warn,
@@ -2783,6 +3270,12 @@ impl Scene {
             contacts,
         }
     }
+}
+
+/// Y-up script coordinates (glTF: +Y up, front +Z) to Sculta's Z-up (front -Y): `(x, -z, y)`,
+/// the inverse of the glTF writer's `(x, z, -y)`.
+pub fn y_up_to_z_up(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, -v.z, v.y)
 }
 
 #[cfg(test)]
@@ -2985,4 +3478,12 @@ mod tests {
         assert!(s_evict.rollback("ckpt_00").is_ok());
         assert_eq!(s_evict.latest_checkpoint_tag(), Some("ckpt_63"));
     }
+}
+
+/// Godot import suffixes that turn a glTF node into a collision shape.
+pub const COLLIDER_SUFFIXES: [&str; 4] = ["-colonly", "-convcolonly", "-col", "-convcol"];
+
+/// True for parts named with a Godot collision suffix (`collider()` output).
+pub fn is_collider_name(name: &str) -> bool {
+    COLLIDER_SUFFIXES.iter().any(|s| name.ends_with(s))
 }

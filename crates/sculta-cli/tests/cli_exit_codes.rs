@@ -307,3 +307,38 @@ fn preview_options_and_dash_prefixed_scripts() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn budget_prints_assignment_and_exported_part_triangles() {
+    let (code, out, err) = run_sculta(
+        &["eval", "--strict", "--budget", "-"],
+        "_tmp = box(1, 1, 1)\na = _tmp | move(2, 0, 0)\nb = cyl(0.5, 1, segs=8, at=(5, 0, 0))\n",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("budget: top 3 of 3 mesh assignments by triangles"), "{out}");
+    assert!(out.contains("1        12  _tmp"), "{out}");
+    // A part's GLB triangles: 8-gon prism = 6 + 6 caps + 16 sides.
+    assert!(out.contains("budget parts (scene GLB, index_count/3): total=40"), "{out}");
+    assert!(out.contains("      28  b"), "{out}");
+}
+
+#[test]
+fn seat_tolerance_rejects_a_negative_length() {
+    let (code, _, err) = run_sculta(&["eval", "--seat-tolerance", "-1", "-"], "a = box(1,1,1)\n");
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--seat-tolerance"), "{err}");
+}
+
+#[test]
+fn budget_lists_booleans_and_warns_on_a_heavy_result() {
+    let (code, out, err) = run_sculta(
+        &["eval", "--strict", "--budget", "-"],
+        "a = box(2, 2, 1) | cut(cyl(0.3, 2, segs=8))\nb = box(2, 2, 2, at=(5, 0, 0)) | add(sphere(0.9, segs=96, rings=48), at=[(4, 0, 1), (6, 0, 1), (4, 0, -1), (6, 0, -1)])\n",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("budget booleans: top 2 of 2 by result triangles"), "{out}");
+    assert!(out.contains("      12        28"), "{out}");
+    assert!(out.contains("cut -> a"), "{out}");
+    assert!(out.contains("WARN budget: line 2 add() -> b: result"), "{out}");
+    assert!(!out.contains("WARN budget: line 1"), "{out}");
+}

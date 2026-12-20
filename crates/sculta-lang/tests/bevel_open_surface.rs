@@ -19,8 +19,10 @@ fn bevel_never_opens_a_closed_solid() {
     }
     let src = "x = gear(22, module=0.64, h=0.14) | bevel(\"all\", 0.24) | bevel(\"all\", 0.22) | bevel(\"top_rim\", 0.29)";
     let mut s = Scene::new();
+    // With per-corner clamping the two `all` bevels stay closed and the rounded top has no
+    // rim edge left; either way no open surface comes back.
     let err = eval_script(&mut s, Dialect::Pipe, src).unwrap_err();
-    assert!(err.contains("would leave an open surface"), "{err}");
+    assert!(err.contains("would leave an open surface") || err.contains("matched 0 edges"), "{err}");
     let mut s = Scene::new();
     eval_script(&mut s, Dialect::Pipe, "y = box(2, 2, 1) | bevel(\"all\", 0.2)").unwrap();
 }

@@ -431,7 +431,7 @@ fn under_fuzzed_ops_produce_valid_watertight_solids() {
         Vec3::new(-0.6, 0.5, 0.8),    // 011
         Vec3::new(0.8, 0.5, 0.9),     // 111
     ];
-    let ffd = deform_lattice(&box_m, &corners, 12).expect("deform_lattice");
+    let (ffd, _) = deform_lattice(&box_m, &corners, 0.0, 12).expect("deform_lattice");
     assert_valid_positive_solid("deform_lattice", &ffd);
 
     // 5. eval_nurbs_3d + make_sweep & make_sweep_advanced
