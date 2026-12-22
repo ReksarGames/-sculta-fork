@@ -1,0 +1,89 @@
+//! `anim(...) | turn(...) | slide(...) | mark(...)` statements.
+use schnapps_core::Scene;
+use schnapps_lang::{eval_script, op_usage_hint, spec_topic, Dialect};
+
+const CHEST: &str = r#"
+Body = box(0.4, 0.3, 0.2, z0=0)
+Lid = box(0.4, 0.3, 0.02, z0=0.2) | pivot((0, 0.15, 0.2)) | parent("Body")
+Latch = box(0.04, 0.01, 0.04, at=(0, -0.155, 0.2)) | parent("Lid")
+"#;
+
+fn run(script: &str) -> Result<(Scene, String), String> {
+    let mut s = Scene::new();
+    let obs = eval_script(&mut s, Dialect::Pipe, &format!("{CHEST}{script}"))?;
+    Ok((s, obs.text))
+}
+
+#[test]
+fn clip_statement_reaches_the_scene() {
+    let (s, text) = run(r#"
+anim("open", length=1.2)
+  | turn(Lid, axis="-x", keys=[(0.2, 0), (1, 105)], ease="out")
+  | slide("Latch", z, [(0, 0), (0.2, 0.02)])
+  | mark("release", 0.2)
+spin = anim("spin", loop=true) | turn("Lid", (0, 0, 2), [(0, 0), (1, 360)])
+"#).unwrap();
+    let clips = s.animations();
+    assert_eq!(clips.iter().map(|c| (c.name.as_str(), c.length(), c.looped)).collect::<Vec<_>>(), [("open", 1.2, false), ("spin", 1.0, true)]);
+    assert_eq!(clips[0].tracks.iter().map(|t| t.part.as_str()).collect::<Vec<_>>(), ["Lid", "Latch"]);
+    assert_eq!(clips[0].marks, [("release".to_string(), 0.2)]);
+    assert_eq!(clips[0].tracks[0].value(1.0), 105.0);
+    assert!(text.contains("anim 'open' 1.2 s: turn Lid, slide Latch, mark release 0.2 s"), "{text}");
+    s.export_scene_glb_bytes(true).unwrap();
+}
+
+#[test]
+fn clips_can_be_built_in_a_loop_or_a_macro_and_follow_renames() {
+    let (mut s, _) = run(r#"
+def press(part, n) = anim(n) | slide(part, "-z", [(0, 0), (0.1, 0.004), (0.2, 0)])
+[press(p, "press_" + p) for p in ["Lid", "Latch"]]
+press("Lid", "press_Lid")
+rename("Latch", "Hook")
+"#).unwrap();
+    assert_eq!(s.animations().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["press_Lid", "press_Latch"]);
+    assert_eq!(s.animations()[1].tracks[0].part, "Hook");
+    s.export_scene_glb_bytes(true).unwrap();
+    eval_script(&mut s, Dialect::Pipe, "del(\"press_Latch\")").unwrap();
+    assert_eq!(s.animations().len(), 1);
+    s.undo().unwrap();
+    assert_eq!(s.animations().len(), 2);
+}
+
+#[test]
+fn mistakes_are_explained() {
+    for (script, want) in [
+        (r#"anim("a") | turn("Lit", x, [(0,0),(1,9)])"#, "unknown part 'Lit' (existing parts: Body, Latch, Lid)"),
+        (r#"anim("a") | turn("Latch", x, [(0,0),(1,9)])"#, "'Latch' has no hinge to turn about; add | pivot((x, y, z))"),
+        (r#"anim("a") | turn("Lid", x, [(0.5,0),(0.2,9)])"#, "0.2 s follows 0.5 s"),
+        (r#"anim("a") | turn("Lid", keys=[(0,0),(1,9)])"#, "missing axis (usage: turn("),
+        (r#"anim("a") | turn("Lid", "top", [(0,0),(1,9)])"#, "axis must be x, y, z"),
+        (r#"anim("a") | turn("Lid", (0,0,0), [(0,0),(1,9)])"#, "must not be zero"),
+        (r#"anim("a") | turn("Lid", x, [0, 1])"#, "keys=[(seconds, degrees), ...]: expected list of (a, b) pairs"),
+        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], ease="bounce")"#, "unknown ease 'bounce' (linear, in, out, in_out)"),
+        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], easing="in")"#, "unknown keyword argument 'easing' (valid: part, axis, keys, ease)"),
+        (r#"anim("a", length=0.5) | slide("Lid", x, [(0,0),(1,9)])"#, "after the end of the clip (0.5 s)"),
+        (r#"anim("a") | move(1,0,0)"#, "a clip takes turn(), slide() or mark(), not move()"),
+        (r#"anim("a")"#, "nothing moves"),
+        (r#"Lid = Lid | turn("Lid", x, [(0,0),(1,9)])"#, "belongs to a clip, not to a part"),
+        (r#"anim(length=1) | mark("m", 0)"#, "missing clip name"),
+    ] {
+        let err = run(script).map(|_| ()).unwrap_err();
+        assert!(err.contains(want), "{script}\n  {err}");
+    }
+}
+
+#[test]
+fn a_failed_statement_leaves_the_old_clip() {
+    let (mut s, _) = run(r#"anim("a") | slide("Lid", x, [(0,0),(1,9)])"#).unwrap();
+    eval_script(&mut s, Dialect::Pipe, r#"anim("a") | slide("Lid", y, [(0,0),(2,9)])
+anim("b") | slide("Nope", y, [(0,0),(2,9)])"#).unwrap_err();
+    assert_eq!(s.animations()[0].length(), 1.0);
+}
+
+#[test]
+fn spec_lists_the_statements() {
+    let topic = spec_topic("anim").unwrap();
+    for op in ["anim", "turn", "slide", "mark"] {
+        assert!(op_usage_hint(op).is_some() && topic.contains(&format!("{op}(")) && schnapps_lang::SPEC_PIPE.contains(&format!("{op}(")), "{op}");
+    }
+}

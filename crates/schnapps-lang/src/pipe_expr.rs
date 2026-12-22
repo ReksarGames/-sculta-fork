@@ -126,6 +126,7 @@ pub(crate) fn expect_comp_list(val: Val, max_iters: usize, ctx: &str) -> Result<
                 "{ctx}: expected 'range(...)' or list after 'in', got a mesh"
             ));
         }
+        Val::Anim(_) => return Err(format!("{ctx}: expected 'range(...)' or list after 'in', got an animation")),
     };
     if items.len() > max_iters {
         return Err(format!(
@@ -156,6 +157,7 @@ pub(crate) fn unpack_comp_item(
             Err(format!("{at} is string \"{s}\", expected {want} {unit}"))
         }
         Val::Mesh(_) => Err(format!("{at} is a mesh, expected {want} {unit}")),
+        Val::Anim(_) => Err(format!("{at} is an animation, expected {want} {unit}")),
     }
 }
 
@@ -178,6 +180,7 @@ pub(crate) fn index_val(v: Val, idx: Val, ctx: &str) -> Result<Val, String> {
         Val::Bool(b) => Err(format!("{ctx}: bool '{b}' is not indexable (only lists and tuples are)")),
         Val::Str(s) | Val::BareAxis(s) => Err(format!("{ctx}: string \"{s}\" is not indexable (only lists and tuples are)")),
         Val::Mesh(_) => Err(format!("{ctx}: a mesh is not indexable (only lists and tuples are)")),
+        Val::Anim(_) => Err(format!("{ctx}: an animation is not indexable (only lists and tuples are)")),
     }
 }
 

@@ -258,7 +258,8 @@ UV (fast, any faces= region): uvbox(scale=1,offset=,faces=) [cube projection by 
   uvrect: faces= defaults to all; without axis= each normal group (as uvbox picks per face) fills the cell, so box sides / both plate faces map the whole cell; axis= = one projection
 Godot: collider(part|"Part","convex"|"box"|"trimesh",only=true,faces=) adds node part_col-convcolonly|-colonly (same group+pivot; only=false renames part to part-col|-convcol); rename(old,new); occluder(part|mesh|[meshes],name=) bake-only geometry: casts AO in bake_ao/bake_ao_tex, never exported, rendered or refined (a part moves out of the scene; del(name) removes it); load(path,parts=true[,frames=true]) keeps node names, groups, origins as pivots, materials
 Reference: refimage("sheet.png",view=left|right|front|back|top|bottom,crop=(x,y,w,h) px,size=(w_m,h_m) [one may be 0] | scale=px_per_m,center=(x,y,z),opacity=0.5,behind=true,rot=0 [deg CCW in view],flip=false) viewport-only traced image plane facing that ortho view (default centre: model bbox centre on that view's side); one per view; drawn by `schnapps render`, never exported/baked/linted; --no-ref hides
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor,bake_ao,bake_wear,bake_ao_tex,bake_normal) remesh(remesh,bisect,load) scene(group,parent,inst,decal_anchor) organic(blob,noise,vcolor by=)"#;
+Animation: anim("open",length=1.2,loop=false) | turn("Lid",axis=x,keys=[(s,deg),...],ease="linear"|"in"|"out"|"in_out") | slide("Latch",dir=(1,0,0),keys=[(s,dist),...]) | mark("release",0.2) moves whole parts from their rest pose, turn = about the part's pivot(...), parent() children follow; scene .glb only (topic: anim)
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor,bake_ao,bake_wear,bake_ao_tex,bake_normal) remesh(remesh,bisect,load) scene(group,parent,inst,decal_anchor) organic(blob,noise,vcolor by=) anim(anim,turn,slide,mark)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -282,6 +283,10 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "bake_wear" => Some("bake_wear(edge=3, cavity=0.02, samples=16, width=0.02, show=false)"),
         "bake_ao_tex" => Some("bake_ao_tex(size=1024, margin=4, samples=32, dist=0.25, strength=1, wear=true, edge=3, cavity=0.02, wear_samples=16, width=0.02)"),
         "bake_normal" => Some("bake_normal(from=\"High\", to=\"Low\", size=1024, margin=4, cage=0.01, uv=\"auto\"|1)"),
+        "anim" => Some("anim(\"open\", length=1.2, loop=false) | turn(...) | slide(...) | mark(...)"),
+        "turn" => Some("turn(\"Lid\", axis=x|\"-x\"|(x,y,z), keys=[(seconds, degrees), ...], ease=\"linear\"|\"in\"|\"out\"|\"in_out\")"),
+        "slide" => Some("slide(\"Latch\", dir=x|\"-x\"|(x,y,z), keys=[(seconds, distance), ...], ease=\"linear\"|\"in\"|\"out\"|\"in_out\")"),
+        "mark" => Some("mark(\"release\", seconds)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
@@ -357,7 +362,17 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Pass `scene: true` to MCP `export` (or `--scene` in `schnapps eval` / `schnapps render` / `schnapps draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, organic)")),
+        "anim" => Ok(
+            "Schnapps-Pipe // Animation of rigid parts (lids, doors, levers, buttons, drawers):\n\
+             - `anim(\"open\", length=1.2, loop=false) | turn(...) | slide(...) | mark(...)` — one clip per name (the same name replaces it, `del(\"open\")` removes it); `length` defaults to the last key. Every part it names must already exist\n\
+             - `turn(\"Lid\", axis=x|\"-x\"|(x,y,z), keys=[(0, 0), (0.8, 105)], ease=\"out\")` — degrees about the part's own `| pivot((x,y,z))`, plus is counter-clockwise with the axis pointing at you. One turn per part and clip; any angle\n\
+             - `slide(\"Latch\", dir=x|\"-x\"|(x,y,z), keys=[(0, 0), (0.2, 0.012)])` — model units along a direction; several slides of one part add up\n\
+             - Keys are (seconds, value) from the modelled rest pose, in rising time; the first and last values hold. `ease=\"linear\"|\"in\"|\"out\"|\"in_out\"` shapes every segment between keys\n\
+             - Axes and directions are script axes at rest. A child (`| parent(\"Lid\")`) follows its parent and can move on its own too. A part made of several pieces: animate one, `parent()` the others to it\n\
+             - `mark(\"release\", 0.2)` — a named moment for the game: `extras.schnapps.marks` of the glTF animation, next to `length` and `loop`\n\
+             - Written by scene export only (`--scene` / scene=true, `.glb`). `inst()` copies cannot move; `collider()` nodes need `parent(\"Lid_col-convcolonly\", \"Lid\")` to follow"
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, organic, anim)")),
     }
 }
 

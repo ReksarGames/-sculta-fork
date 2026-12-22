@@ -293,6 +293,8 @@ pub(crate) enum Val {
     /// Shared with the scene part and the variable it came from, so reading a part into a
     /// boolean costs no copy of its mesh.
     Mesh(Arc<PolyMesh>),
+    /// A clip being built by `anim(...) | turn(...) | ...`; the statement stores it in the scene.
+    Anim(Box<schnapps_core::Animation>),
 }
 
 impl Val {
@@ -570,6 +572,7 @@ fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
         Some(Val::Bool(b)) => b.to_string(),
         Some(Val::List(_)) => "a list".to_string(),
         Some(Val::Mesh(_)) => "a mesh".to_string(),
+        Some(Val::Anim(_)) => "an animation".to_string(),
     };
     Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"))
 }
@@ -723,7 +726,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "between" | "facing" | "rename" => 2,
         "collider" => 2,
         "occluder" => 1,
-        "refimage" => 2,
+        "refimage" | "anim" => 2,
         "tangents" => 4,
         "decal_anchor" | "anchor" => 6,
         _ => return None,
@@ -866,6 +869,7 @@ const CALL_NAMES: &[&str] = &[
     "collider",
     "occluder",
     "refimage",
+    "anim",
     "tangents",
     "decal_anchor",
     "anchor",
@@ -985,7 +989,7 @@ fn attach_topic_usage_hint(name: &str, err: String) -> String {
 
 /// Positional slots that take an axis name (keyword `axis=` is handled for every builtin).
 fn is_axis_slot(fname: &str, i: usize) -> bool {
-    matches!((fname, i), ("mirror" | "align", 0) | ("cyl", 3) | ("pipe" | "hollow_cyl", 4) | ("deform", 1 | 2))
+    matches!((fname, i), ("mirror" | "align", 0) | ("turn" | "slide", 1) | ("cyl", 3) | ("pipe" | "hollow_cyl", 4) | ("deform", 1 | 2))
 }
 
 fn is_reserved_constant(name: &str) -> bool {
@@ -1101,6 +1105,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "collider" => &["part", "kind", "shape", "only", "faces", "name"],
         "occluder" => &["part", "mesh", "name"],
         "refimage" => &["path", "file", "view", "crop", "size", "scale", "center", "opacity", "behind", "rot", "flip"],
+        "anim" => &["name", "length", "loop"],
         "tangents" => &["mode", "origin", "at", "axis"],
         "decal_anchor" | "anchor" => &[
             "part", "name", "size", "at", "origin", "normal", "up", "mode",
@@ -1376,7 +1381,59 @@ impl<'a> Parser<'a> {
             self.scene.set_part_group(new, &g).map_err(|e| format!("{ctx}: {e}"))?;
         }
         self.scene.remove_part(old).map_err(|e| format!("{ctx}: {e}"))?;
+        self.scene.rename_animated_part(old, new);
         self.vars.remove(old);
+        Ok(())
+    }
+
+    /// Store every finished clip of a statement's value (a list comprehension can build several).
+    fn store_clips(&mut self, v: &Val, line: usize) -> Result<(), String> {
+        match v {
+            Val::List(items) => items.iter().try_for_each(|v| self.store_clips(v, line)),
+            Val::Anim(clip) => {
+                self.scene.set_animation((**clip).clone()).map_err(|e| format!("line {line}: {e}"))?;
+                self.scene.push_note(format!("line {line}: {}", clip.summary()));
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `| turn(...)`, `| slide(...)` or `| mark(...)` on a clip.
+    #[inline(never)]
+    fn apply_anim_op(&self, clip: &mut schnapps_core::Animation, op: &str, pos: &[Val], kw: &HashMap<String, Val>, line: usize) -> Result<(), String> {
+        let ctx = format!("line {line}: | {op}()");
+        let slots: &[&str] = match op {
+            "turn" => &["part", "axis", "keys", "ease"],
+            "slide" => &["part", "dir", "keys", "ease"],
+            "mark" => &["name", "time"],
+            _ => return Err(format!("{ctx}: a clip takes turn(), slide() or mark(), not {op}()")),
+        };
+        check_allowed_kwargs(kw, slots, &ctx)?;
+        check_positional_slots(pos.len(), slots, kw, &ctx)?;
+        let arg = |i: usize| pos.get(i).or_else(|| kw.get(slots[i]));
+        let need = |i: usize| arg(i).ok_or_else(|| format!("{ctx}: missing {}", slots[i]));
+        if op == "mark" {
+            clip.marks.push((need(0)?.as_str(&ctx)?.to_string(), need(1)?.as_num(&ctx)?));
+            return Ok(());
+        }
+        let part = match need(0)? {
+            // A bare part name evaluates to its mesh: find the part that holds it.
+            Val::Mesh(m) => self.scene.part_names().into_iter()
+                .find(|n| self.scene.get_part(n).is_ok_and(|a| Arc::ptr_eq(a, m)))
+                .ok_or_else(|| format!("{ctx}: this mesh is not a scene part; pass the part name, e.g. {op}(\"Lid\", ...)"))?,
+            v => v.as_str(&ctx)?.to_string(),
+        };
+        let dir = need(1)?;
+        // Face names (top, front) mean Z-up faces, so only axis letters and vectors are taken here.
+        if dir.as_str(&ctx).is_ok_and(|s| s.trim_start_matches(['+', '-']).len() != 1) {
+            return Err(format!("{ctx}: {} must be x, y, z, \"-x\", \"-y\", \"-z\" or a vector (x, y, z)", slots[1]));
+        }
+        let dir = parse_dir_vec(dir, &ctx)?.normalized();
+        let motion = if op == "turn" { schnapps_core::Motion::Turn(dir) } else { schnapps_core::Motion::Slide(dir) };
+        let keys = need(2)?.as_vec2_list(&format!("{ctx}: keys=[(seconds, {}), ...]", if op == "turn" { "degrees" } else { "distance" }))?;
+        let ease = arg(3).map(|v| schnapps_core::Ease::parse(v.as_str(&ctx)?).map_err(|e| format!("{ctx}: {e}"))).transpose()?;
+        clip.tracks.push(schnapps_core::Track::new(part, motion, &keys, ease.unwrap_or_default()).map_err(|e| format!("{ctx}: {e}"))?);
         Ok(())
     }
 
@@ -1426,6 +1483,7 @@ impl<'a> Parser<'a> {
                 self.current_target = Some(name.clone());
                 let rhs_start = self.pos;
                 let (val, val_certs) = self.parse_pipe_certified()?;
+                self.store_clips(&val, stmt_line)?;
                 let rhs_end = self.pos;
                 if crate::budget_recording() {
                     if let Some(tris) = val.tri_count() {
@@ -1498,6 +1556,7 @@ impl<'a> Parser<'a> {
         }
         let expr_start = self.pos;
         let (val, val_certs) = self.parse_pipe_certified()?;
+        self.store_clips(&val, stmt_line)?;
         match val {
             // A single standalone mesh in an empty scene is the implicit result.
             Val::Mesh(m) if self.scene.last_part_name().is_none() => {
@@ -1889,6 +1948,11 @@ impl<'a> Parser<'a> {
                     used_bool_op = true;
                 }
                 let (pos_args, kw_args) = args_res?;
+                if let Val::Anim(clip) = &mut cur {
+                    self.apply_anim_op(clip, &op_name, &pos_args, &kw_args, line)
+                        .map_err(|e| attach_topic_usage_hint(&op_name, e))?;
+                    continue;
+                }
                 let was_list = matches!(cur, Val::List(_));
                 let base = self.mesh_or_union(cur, &format!("line {line}: pipe into '{op_name}'"), line)?;
                 if was_list
@@ -2980,6 +3044,15 @@ impl<'a> Parser<'a> {
                 self.scene.unit =
                     schnapps_core::Unit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::Bool(true));
+            }
+            "anim" => {
+                let clip = schnapps_core::Animation {
+                    name: kw.get("name").or_else(|| pos.first()).ok_or(format!("{ctx}: missing clip name"))?.as_str(&ctx)?.to_string(),
+                    length: kw.get("length").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?,
+                    looped: kw.get("loop").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                    ..Default::default()
+                };
+                return Ok(Val::Anim(Box::new(clip)));
             }
             "undo" => {
                 self.scene.undo().map_err(|e| match e {
@@ -5352,6 +5425,7 @@ impl<'a> Parser<'a> {
                 self.pending_parent = Some(parent.to_string());
                 Ok(mesh)
             }
+            "turn" | "slide" | "mark" => Err(format!("{ctx}: belongs to a clip, not to a part: anim(\"open\") | {op_name}(...)")),
             _ => Err(format!(
                 "{ctx}: unknown pipeline op '{op_name}'{}",
                 unknown_name_hint(op_name, PIPE_OP_NAMES)
