@@ -24,7 +24,8 @@ anim("open", length=1.5)
 | `mark("name", s)` | A named moment: a sound, a contact, a state change. |
 
 - `axis` and `dir` are `x`, `-y`, `"z"` or a vector, in scene axes. Values are relative to the modelled pose and hold before the first and after the last key.
-- `ease` is `linear` (default), `in`, `out` or `in_out`, applied between neighbouring keys.
+- `ease` is `linear` (default), `in`, `out` or `in_out`, applied between neighbouring keys: `u`, `u²`, `1 - (1 - u)²` and `u²(3 - 2u)`, where `u` goes from 0 to 1.
+- A key may set the ease of the segment that ends at it: `keys=[(0, 0), (0.4, 90, "in"), (0.5, 80, "out"), (0.6, 90, "in")]` falls, hits and rebounds.
 - One clip may move many parts; a part may both turn and slide in it.
 - Several slides of one part add up. Several turns apply in statement order, each about a fixed scene axis through the pivot, as `| rot() | rot()` does to a mesh. So write the part's own spin first and the swing that carries it after. Turns about one axis add up, also where their keys overlap.
 

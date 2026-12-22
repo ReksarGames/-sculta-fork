@@ -19,7 +19,7 @@ fn clip_statement_reaches_the_scene() {
     let (s, text) = run(r#"
 anim("open", length=1.2)
   | turn(Lid, axis="-x", keys=[(0.2, 0), (1, 105)], ease="out")
-  | slide("Latch", z, [(0, 0), (0.2, 0.02)])
+  | slide("Latch", z, [(0, 0), (0.2, 0.02), (0.4, 0.01, "in"), (0.6, 0.02, "linear")], ease="out")
   | mark("release", 0.2)
 spin = anim("spin", loop=true) | turn("Lid", (0, 0, 2), [(0, 0), (1, 360)])
 "#).unwrap();
@@ -28,6 +28,9 @@ spin = anim("spin", loop=true) | turn("Lid", (0, 0, 2), [(0, 0), (1, 360)])
     assert_eq!(clips[0].tracks.iter().map(|t| t.part.as_str()).collect::<Vec<_>>(), ["Lid", "Latch"]);
     assert_eq!(clips[0].marks, [("release".to_string(), 0.2)]);
     assert_eq!(clips[0].tracks[0].value(1.0), 105.0);
+    for (t, want) in [(0.1, 0.015), (0.3, 0.0175), (0.5, 0.015)] {
+        assert!((clips[0].tracks[1].value(t) - want).abs() < 1e-9, "{t} s: {}", clips[0].tracks[1].value(t));
+    }
     assert!(text.contains("anim 'open' 1.2 s: turn Lid, slide Latch, mark release 0.2 s"), "{text}");
     s.export_scene_glb_bytes(true).unwrap();
 }
@@ -152,7 +155,10 @@ anim("a") | turn("door", x, [(0,0),(1,9)])"#, "'door' has no hinge to turn about
         (r#"anim("a") | turn("Lid", keys=[(0,0),(1,9)])"#, "missing axis (usage: turn("),
         (r#"anim("a") | turn("Lid", "top", [(0,0),(1,9)])"#, "axis must be x, y, z"),
         (r#"anim("a") | turn("Lid", (0,0,0), [(0,0),(1,9)])"#, "must not be zero"),
-        (r#"anim("a") | turn("Lid", x, [0, 1])"#, "keys=[(seconds, degrees), ...]: expected list of (a, b) pairs"),
+        (r#"anim("a") | turn("Lid", x, [0, 1])"#, "keys must be [(seconds, degrees), ...], or (seconds, degrees, \"in\") with an ease of its own"),
+        (r#"anim("a") | slide("Lid", x, [(0,0),(1,9,"in",2)])"#, "keys must be [(seconds, distance), ...]"),
+        (r#"anim("a") | slide("Lid", x, [(0,0),(1,9,"fast")])"#, "unknown ease 'fast' (linear, in, out, in_out)"),
+        (r#"anim("a") | slide("Lid", x, [(0,0,"in"),(1,9)])"#, "nothing ends at the first key"),
         (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], ease="bounce")"#, "unknown ease 'bounce' (linear, in, out, in_out)"),
         (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], easing="in")"#, "unknown keyword argument 'easing' (valid: part, axis, keys, ease)"),
         (r#"anim("a", length=0.5) | slide("Lid", x, [(0,0),(1,9)])"#, "after the end of the clip (0.5 s)"),

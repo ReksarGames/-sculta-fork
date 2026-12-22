@@ -1431,9 +1431,22 @@ impl<'a> Parser<'a> {
         }
         let dir = parse_dir_vec(dir, &ctx)?.normalized();
         let motion = if op == "turn" { schnapps_core::Motion::Turn(dir) } else { schnapps_core::Motion::Slide(dir) };
-        let keys = need(2)?.as_vec2_list(&format!("{ctx}: keys=[(seconds, {}), ...]", if op == "turn" { "degrees" } else { "distance" }))?;
-        let ease = arg(3).map(|v| schnapps_core::Ease::parse(v.as_str(&ctx)?).map_err(|e| format!("{ctx}: {e}"))).transpose()?;
-        clip.tracks.push(schnapps_core::Track::new(part, motion, &keys, ease.unwrap_or_default()).map_err(|e| format!("{ctx}: {e}"))?);
+        let wrong_keys = || format!("{ctx}: keys must be [(seconds, {0}), ...], or (seconds, {0}, \"in\") with an ease of its own", if op == "turn" { "degrees" } else { "distance" });
+        let ease = |v: &Val| schnapps_core::Ease::parse(v.as_str(&ctx)?).map_err(|e| format!("{ctx}: {e}"));
+        let default = arg(3).map(ease).transpose()?.unwrap_or_default();
+        let Val::List(items) = need(2)? else { return Err(wrong_keys()) };
+        let mut keys = Vec::with_capacity(items.len());
+        for (i, key) in items.iter().enumerate() {
+            let Val::List(k) = key else { return Err(wrong_keys()) };
+            let own = match k.len() {
+                2 => default,
+                3 if i > 0 => ease(&k[2])?,
+                3 => return Err(format!("{ctx}: an ease belongs to the key where its segment ends, and nothing ends at the first key")),
+                _ => return Err(wrong_keys()),
+            };
+            keys.push((k[0].as_num(&ctx)?, k[1].as_num(&ctx)?, own));
+        }
+        clip.tracks.push(schnapps_core::Track::new(part, motion, &keys).map_err(|e| format!("{ctx}: {e}"))?);
         Ok(())
     }
 

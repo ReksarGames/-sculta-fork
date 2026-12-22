@@ -27,7 +27,7 @@ pub enum Motion {
     Slide(Vec3),
 }
 
-/// Easing of every segment between two keys.
+/// Easing of a segment between two keys.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Ease {
     #[default]
@@ -68,21 +68,22 @@ pub struct Track {
 }
 
 impl Track {
-    /// Check `keys` and bake `ease` and long turns into them.
-    pub fn new(part: String, motion: Motion, keys: &[(f64, f64)], ease: Ease) -> Result<Self, String> {
+    /// Check `keys`, `(seconds, value, ease of the segment that ends here)`, and bake easing and
+    /// long turns into them.
+    pub fn new(part: String, motion: Motion, keys: &[(f64, f64, Ease)]) -> Result<Self, String> {
         let (Motion::Turn(d) | Motion::Slide(d)) = motion;
         if !d.is_finite() || (d.len() - 1.0).abs() > 1e-6 {
             return Err("the direction must not be zero".into());
         }
-        let Some(&first) = keys.first() else {
+        let Some(&(t, v, _)) = keys.first() else {
             return Err("keys needs at least one (seconds, value) pair".into());
         };
-        if let Some((t, v)) = keys.iter().find(|(t, v)| !t.is_finite() || !v.is_finite() || *t < 0.0) {
+        if let Some((t, v, _)) = keys.iter().find(|(t, v, _)| !t.is_finite() || !v.is_finite() || *t < 0.0) {
             return Err(format!("bad key ({t}, {v}): time must be 0 or later, and both numbers finite"));
         }
-        let mut baked = vec![first];
+        let mut baked = vec![(t, v)];
         for w in keys.windows(2) {
-            let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+            let ((t0, v0, _), (t1, v1, ease)) = (w[0], w[1]);
             if t1 <= t0 {
                 return Err(format!("keys must go forward in time, but {t1} s follows {t0} s"));
             }
@@ -402,12 +403,12 @@ mod tests {
         let h = std::f64::consts::FRAC_1_SQRT_2;
         // The parent is turned -90 degrees about Z, so the node's rest is +90: scene X is parent Y.
         let nodes = [json!({"name": "Lid", "translation": [1.0, 2.0, 3.0], "rotation": [0.0, 0.0, h, h]})];
-        let keys = [(0.0, 0.0), (1.0, 90.0)];
+        let keys = [(0.0, 0.0, Ease::Linear), (1.0, 90.0, Ease::Linear)];
         let clip = Animation {
             name: "a".into(),
             tracks: vec![
-                Track::new("Lid".into(), Motion::Turn(Vec3::X), &keys, Ease::Linear).unwrap(),
-                Track::new("Lid".into(), Motion::Slide(Vec3::X), &keys, Ease::Linear).unwrap(),
+                Track::new("Lid".into(), Motion::Turn(Vec3::X), &keys).unwrap(),
+                Track::new("Lid".into(), Motion::Slide(Vec3::X), &keys).unwrap(),
             ],
             ..Default::default()
         };

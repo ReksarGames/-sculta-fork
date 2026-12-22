@@ -109,12 +109,16 @@ fn chest() -> Scene {
     s
 }
 
+fn eased(keys: &[(f64, f64)], ease: Ease) -> Vec<(f64, f64, Ease)> {
+    keys.iter().map(|&(t, v)| (t, v, ease)).collect()
+}
+
 fn turn(part: &str, axis: Vec3, keys: &[(f64, f64)], ease: Ease) -> Track {
-    Track::new(part.into(), Motion::Turn(axis), keys, ease).unwrap()
+    Track::new(part.into(), Motion::Turn(axis), &eased(keys, ease)).unwrap()
 }
 
 fn slide(part: &str, dir: Vec3, keys: &[(f64, f64)]) -> Track {
-    Track::new(part.into(), Motion::Slide(dir), keys, Ease::Linear).unwrap()
+    Track::new(part.into(), Motion::Slide(dir), &eased(keys, Ease::Linear)).unwrap()
 }
 
 fn open_clip() -> Animation {
@@ -370,23 +374,29 @@ fn easing_is_baked_and_ends_exactly() {
     let t = turn("Lid", Vec3::X, &[(0.0, 0.0), (1.0, 90.0)], Ease::InOut);
     assert_eq!((t.value(-1.0), t.value(1.0), t.value(9.0)), (0.0, 90.0, 90.0));
     assert!((t.value(0.5) - 45.0).abs() < 1e-9 && t.value(0.25) < 22.0);
+    // Fall, hit and rebound: every segment has the ease of the key it ends at.
+    let keys = [(0.0, 0.0, Ease::Linear), (1.0, 90.0, Ease::In), (2.0, 60.0, Ease::Out), (3.0, 90.0, Ease::Linear)];
+    let t = Track::new("Lid".into(), Motion::Turn(Vec3::X), &keys).unwrap();
+    for (at, want) in [(0.5, 22.5), (1.0, 90.0), (1.5, 67.5), (2.0, 60.0), (2.5, 75.0)] {
+        assert!((t.value(at) - want).abs() < 1e-9, "{at} s: {} != {want}", t.value(at));
+    }
 }
 
 #[test]
 fn unusable_clips_are_refused() {
-    let key = |keys: &[(f64, f64)]| Track::new("Lid".into(), Motion::Turn(Vec3::X), keys, Ease::Linear).unwrap_err();
+    let key = |keys: &[(f64, f64)]| Track::new("Lid".into(), Motion::Turn(Vec3::X), &eased(keys, Ease::Linear)).unwrap_err();
     assert!(key(&[]).contains("at least one"));
     assert!(key(&[(0.5, 0.0), (0.2, 1.0)]).contains("0.2 s follows 0.5 s"));
     assert!(key(&[(-1.0, 0.0)]).contains("0 or later"));
     assert!(key(&[(0.0, 0.0), (1.0, 1e12)]).contains("more than"));
     assert!(key(&[(10.0, 0.0), (10.0 + 1e-9, 1.0)]).contains("too close"));
-    assert!(Track::new("Lid".into(), Motion::Slide(Vec3::ZERO), &[(0.0, 0.0)], Ease::Linear).is_err());
+    assert!(Track::new("Lid".into(), Motion::Slide(Vec3::ZERO), &[(0.0, 0.0, Ease::Linear)]).is_err());
 
     let mut s = chest();
     s.add_instances("Bolt", make_box(0.1, 0.1, 0.1, 1), vec![Trs::IDENTITY; 2], Some("Bolts".into())).unwrap();
     let mut fails = |part: &str, turning: bool, want: &str| {
         let motion = if turning { Motion::Turn(Vec3::X) } else { Motion::Slide(Vec3::X) };
-        let track = Track::new(part.into(), motion, &[(0.0, 0.0), (1.0, 1.0)], Ease::Linear).unwrap();
+        let track = Track::new(part.into(), motion, &eased(&[(0.0, 0.0), (1.0, 1.0)], Ease::Linear)).unwrap();
         let err = s.set_animation(Animation { name: "a".into(), tracks: vec![track], ..Default::default() }).unwrap_err().to_string();
         assert!(err.contains(want), "{err}");
     };
@@ -506,7 +516,7 @@ fn check_names_the_parts_a_clip_drives_into_each_other() {
     s.set_part("Knob", block(0.1, 0.1, 0.1, Vec3::new(0.8, 0.0, 0.0))).unwrap();
     s.set_part_parent("Knob", "Door").unwrap();
     let clip = |name: &str, far: f64| {
-        let track = Track::new("Door".to_string(), Motion::Slide(Vec3::X), &[(0.0, 0.0), (0.5, far), (1.0, 0.0)], Ease::Linear).unwrap();
+        let track = slide("Door", Vec3::X, &[(0.0, 0.0), (0.5, far), (1.0, 0.0)]);
         Animation { name: name.into(), tracks: vec![track], ..Default::default() }
     };
     s.set_animation(clip("bump", 0.5)).unwrap();
