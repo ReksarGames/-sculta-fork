@@ -18,7 +18,7 @@ anim("open", length=1.5)
 
 | Statement | Meaning |
 |---|---|
-| `anim("name", length=, loop=false)` | A clip. `length` defaults to the last key. |
+| `anim("name", length=, loop=false)` | A clip. `length` defaults to the last key. A name ending in `-loop` means `loop=true`. |
 | `turn("Part", axis=, keys=[(s, deg), ...], ease=)` | Degrees about the pivot of the part or group. |
 | `slide("Part", dir=, keys=[(s, dist), ...], ease=)` | Model units along a direction. |
 | `mark("name", s)` | A named moment: a sound, a contact, a state change. |
@@ -48,7 +48,8 @@ anim("open") | turn("cab/door", axis=z, keys=[(0, 0), (0.8, 95)], ease="out")
 - The `collider()` of a part that a clip moves is written as a child of that part, so it follows. At rest it stays in place. In a scene without clips it is a sibling, as before. Your own `parent("Lid_col-convcolonly", "Body")` wins, and so does a `turn()` or `slide()` of the collider itself. `group()` does not detach it.
 - Y-up conversion and the model unit apply to keys exactly as to nodes.
 - glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`.
-- Godot 4 imports the clips but ignores these extras. Read them from the file's JSON (`GLTFState.json`). Its editor import loops a clip whose name ends in `-loop`.
+- Godot 4 imports the clips but ignores these extras. Read them from the file's JSON (`GLTFState.json`).
+- For a loop in Godot, name the clip `anim("fan-loop")`. Its importer reads a loop only from the end of the name and drops that ending: the clip is `fan` there. The file keeps the name you wrote, so `anim("fan", loop=true)` stays `fan` and loops only in players that read `extras`; `eval` reminds you of it.
 
 ### Preview
 
@@ -87,7 +88,7 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 |---|---|---|---|
 | 2026-12-22 | A thin part passing through another thin one between two sampled poses | `check` can miss it | Look at the video of that moment |
 | 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part, or give the moving copies a `group=` and move that |
-| 2026-12-22 | Marks and loop inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json`; `-loop` in the clip name |
+| 2026-12-22 | Marks inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json` |
 | 2026-12-22 | Clips of a file read by `load_scene()` | Dropped with a warning, as before | Write the clip in the script |
 | 2026-12-22 | `refimage()` planes in a video | Hidden: they are placed by bounds that change with the pose | `--time` with `--ref` |
 | 2026-12-22 | Checking the file with the Khronos glTF validator | Not run: it was not installed | Played back from raw bytes in the tests; imported in Godot 4.8 |

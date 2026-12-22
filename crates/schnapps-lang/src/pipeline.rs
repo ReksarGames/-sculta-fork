@@ -3046,10 +3046,16 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Bool(true));
             }
             "anim" => {
+                let name = kw.get("name").or_else(|| pos.first()).ok_or(format!("{ctx}: missing clip name"))?.as_str(&ctx)?.to_string();
+                let suffixed = name.ends_with(schnapps_core::anim::LOOP_SUFFIX);
+                let looped = kw.get("loop").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(suffixed);
+                if suffixed && !looped {
+                    return Err(format!("{ctx}: Godot loops every clip named ...-loop; rename '{name}' or drop loop=false"));
+                }
                 let clip = schnapps_core::Animation {
-                    name: kw.get("name").or_else(|| pos.first()).ok_or(format!("{ctx}: missing clip name"))?.as_str(&ctx)?.to_string(),
+                    name,
                     length: kw.get("length").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?,
-                    looped: kw.get("loop").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                    looped,
                     ..Default::default()
                 };
                 return Ok(Val::Anim(Box::new(clip)));

@@ -13,6 +13,8 @@ const MAX_TURN_STEP: f64 = 120.0;
 /// turns about one axis, which only comes close to turns about two.
 const BLEND_STEP: f64 = 5.0;
 const MAX_KEYS: usize = 100_000;
+/// Name ending of a clip that Godot's importer loops (it ignores `extras`) and drops.
+pub const LOOP_SUFFIX: &str = "-loop";
 
 /// What a track does to its part or group, relative to the rest pose. Directions are unit vectors in scene axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,7 +197,12 @@ impl Animation {
         });
         let marks = self.marks.iter().map(|(name, t)| format!("mark {name} {t} s"));
         let all: Vec<String> = moves.chain(marks).collect();
-        format!("anim '{}' {} s{}: {}", self.name, self.length(), if self.looped { ", loop" } else { "" }, all.join(", "))
+        let looped = match self.looped {
+            true if self.name.ends_with(LOOP_SUFFIX) => ", loop".to_string(),
+            true => format!(", loop (for Godot name it '{}{LOOP_SUFFIX}')", self.name),
+            false => String::new(),
+        };
+        format!("anim '{}' {} s{looped}: {}", self.name, self.length(), all.join(", "))
     }
 
     /// The rules that need no scene.

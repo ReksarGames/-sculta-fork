@@ -364,7 +364,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         ),
         "anim" => Ok(
             "Schnapps-Pipe // Animation of rigid parts (lids, doors, levers, buttons, drawers):\n\
-             - `anim(\"open\", length=1.2, loop=false) | turn(...) | slide(...) | mark(...)` — one clip per name (the same name replaces it, `del(\"open\")` removes it); `length` defaults to the last key. Every part it names must already exist\n\
+             - `anim(\"open\", length=1.2, loop=false) | turn(...) | slide(...) | mark(...)` — one clip per name (the same name replaces it, `del(\"open\")` removes it); `length` defaults to the last key. A name ending in `-loop` (`anim(\"fan-loop\")`) sets loop. Godot needs it: it ignores `loop=true`, loops by that ending and drops it (`fan`). Every part and group it names must already exist\n\
              - `turn(\"Lid\", axis=x|\"-x\"|(x,y,z), keys=[(0, 0), (0.8, 105)], ease=\"out\")` — degrees about the part's own `| pivot((x,y,z))`, plus is counter-clockwise with the axis pointing at you. Any angle. Several turns of one part apply in statement order about fixed script axes, like `| rot() | rot()` on a mesh: first the part's own spin, then the swing that carries it. On one axis they add up\n\
              - `slide(\"Latch\", dir=x|\"-x\"|(x,y,z), keys=[(0, 0), (0.2, 0.012)])` — model units along a direction; several slides of one part add up\n\
              - Keys are (seconds, value) from the modelled rest pose, in rising time; the first and last values hold. `ease=\"linear\"|\"in\"|\"out\"|\"in_out\"` shapes every segment between keys\n\

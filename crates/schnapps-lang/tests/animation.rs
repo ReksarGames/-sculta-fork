@@ -76,6 +76,19 @@ anim("open") | turn("door", "-x", [(0,0),(1,170)])
 }
 
 #[test]
+fn a_clip_named_loop_loops_and_no_clip_is_renamed() {
+    let (s, text) = run(r#"
+anim("fan-loop") | turn("Lid", z, [(0,0),(1,360)])
+anim("spin", loop=true) | turn("Lid", z, [(0,0),(1,360)])
+"#).unwrap();
+    assert_eq!(s.animations().iter().map(|c| (c.name.as_str(), c.looped)).collect::<Vec<_>>(), [("fan-loop", true), ("spin", true)]);
+    assert!(text.contains("anim 'fan-loop' 1 s, loop: ") && text.contains("anim 'spin' 1 s, loop (for Godot name it 'spin-loop'): "), "{text}");
+    let glb = s.export_scene_glb_bytes(true).unwrap();
+    let json = String::from_utf8_lossy(&glb);
+    assert!(json.contains(r#""name":"fan-loop""#) && json.contains(r#""name":"spin""#));
+}
+
+#[test]
 fn colliders_follow_their_part_in_any_statement_order() {
     let col = "Lid_col-convcolonly";
     for (script, want) in [
@@ -109,6 +122,7 @@ anim("a") | turn("door", x, [(0,0),(1,9)])"#, "'door' has no hinge to turn about
         (r#"anim("a", length=0.5) | slide("Lid", x, [(0,0),(1,9)])"#, "after the end of the clip (0.5 s)"),
         (r#"anim("a") | move(1,0,0)"#, "a clip takes turn(), slide() or mark(), not move()"),
         (r#"anim("a")"#, "nothing moves"),
+        (r#"anim("a-loop", loop=false) | slide("Lid", x, [(0,0),(1,9)])"#, "rename 'a-loop' or drop loop=false"),
         (r#"Lid = Lid | turn("Lid", x, [(0,0),(1,9)])"#, "belongs to a clip, not to a part"),
         (r#"anim(length=1) | mark("m", 0)"#, "missing clip name"),
     ] {
