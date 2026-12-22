@@ -464,7 +464,7 @@ const MAX_JOIN_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COMP_ITERS: usize = 512;
 const MAX_TOTAL_COMP_STEPS: usize = 8192;
 const MAX_MACRO_DEPTH: usize = 16;
-const MAX_MACRO_CALLS: usize = 2048;
+const MAX_MACRO_CALLS: usize = 16_384;
 
 /// Count-like arguments must be whole non-negative integers.
 fn whole_count_named(v: f64, param: &str, ctx: &str) -> Result<usize, String> {
@@ -1366,6 +1366,11 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+    }
+
+    /// The part that holds exactly this mesh (a bare part variable evaluates to its mesh).
+    fn part_of(&self, mesh: &Arc<PolyMesh>) -> Option<String> {
+        self.scene.part_names().into_iter().find(|n| self.scene.get_part(n).is_ok_and(|a| Arc::ptr_eq(a, mesh)))
     }
 
     /// Move a part to a new name, keeping its mesh (pivot, materials) and group.
@@ -3457,9 +3462,20 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Str(sel));
             }
             "rename" => {
-                let old = kw.get("part").or_else(|| pos.first()).ok_or(format!("{ctx}: rename(old, new)"))?.as_str(&ctx)?.to_string();
+                let old = kw.get("part").or_else(|| pos.first()).ok_or(format!("{ctx}: rename(old, new)"))?;
                 let new = kw.get("name").or_else(|| pos.get(1)).ok_or(format!("{ctx}: rename(old, new)"))?.as_str(&ctx)?.to_string();
-                self.rename_part(&old, &new, &ctx)?;
+                let part = match old {
+                    Val::Mesh(m) => self.part_of(m),
+                    v => Some(v.as_str(&ctx)?.to_string()),
+                };
+                match (part, old) {
+                    (Some(old), _) => self.rename_part(&old, &new, &ctx)?,
+                    // A mesh that is no part yet becomes one: names can be computed in a loop.
+                    (None, Val::Mesh(m)) if self.scene.get_part(&new).is_err() => {
+                        self.scene.set_part(new.clone(), (**m).clone()).map_err(|e| self.map_scene_err(&ctx, e))?;
+                    }
+                    _ => return Err(format!("{ctx}: part '{new}' already exists")),
+                }
                 return Ok(Val::Str(new));
             }
             // Bake-only geometry: a part (moved out of the scene) or a helper mesh that casts AO in
@@ -3545,10 +3561,8 @@ impl<'a> Parser<'a> {
             "collider" => {
                 let part = kw.get("part").or_else(|| pos.first())
                     .ok_or(format!("{ctx}: collider(part, \"convex\"|\"box\"|\"trimesh\", only=true)"))?;
-                // A bare part variable evaluates to its mesh: find the part that holds that exact mesh.
                 let part = match part {
-                    Val::Mesh(m) => self.scene.part_names().into_iter()
-                        .find(|n| self.scene.get_part(n).is_ok_and(|a| Arc::ptr_eq(a, m)))
+                    Val::Mesh(m) => self.part_of(m)
                         .ok_or(format!("{ctx}: this mesh is not a scene part; pass the part name, e.g. collider(\"Body\")"))?,
                     v => v.as_str(&ctx)?.to_string(),
                 };

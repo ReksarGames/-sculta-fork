@@ -170,6 +170,14 @@ fn a_line_starting_with_a_sign_or_pipe_continues_the_expression() {
 }
 
 #[test]
+fn macros_may_compute_long_tables_but_not_run_away() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "def f(x) = x+1\ndef g(x) = f(f(f(f(x))))\na = [g(i) for i in range(500)]\nb = [g(i) for i in range(500)]").unwrap();
+    let e = pipe_err("def f(n) = f(n-1)+f(n-1) if n > 0 else 0\na = f(14)");
+    assert!(e.contains("total macro calls exceed limit"), "{e}");
+}
+
+#[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
     for (src, tok) in [
         ("a = box(1,1,1) box(2,2,2)", "identifier 'box'"),

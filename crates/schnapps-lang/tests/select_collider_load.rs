@@ -127,6 +127,22 @@ collider("Sock", name="Hull")
 }
 
 #[test]
+fn rename_names_a_mesh_in_a_loop() {
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, r#"
+_s = cyl(0.1, 0.2)
+[rename(_s | move(i,0,0), "Sock_"+i) for i in range(3)]
+door = box(1,1,1)
+rename(door, "Door")
+Lid = Sock_2 | move(0,0,1)
+"#).unwrap();
+    assert_eq!(scene.part_names(), ["Door", "Lid", "Sock_0", "Sock_1", "Sock_2"]);
+    assert!((scene.get_part("Sock_2").unwrap().aabb().center().x - 2.0).abs() < 1e-9);
+    let err = eval_script(&mut scene, Dialect::Pipe, r#"rename(box(1,1,1), "Door")"#).unwrap_err();
+    assert!(err.contains("already exists"), "{err}");
+}
+
+#[test]
 fn load_parts_keeps_names_groups_pivots_and_materials() {
     let mut src = Scene::new();
     eval_script(&mut src, Dialect::Pipe, r#"
