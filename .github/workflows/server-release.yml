@@ -31,66 +31,66 @@ jobs:
       - name: Install musl & zip tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools zip
 
-      - name: Build static sculta CLI & sculta-server (${{ matrix.target }})
+      - name: Build static schnapps CLI & schnapps-server (${{ matrix.target }})
         env:
           RUSTFLAGS: "--remap-path-prefix=/home/runner=/home -C target-feature=+crt-static"
         run: |
-          cargo build --locked --profile static-release --target ${{ matrix.target }} -p sculta-cli -p sculta-mcp -p sculta-server
+          cargo build --locked --profile static-release --target ${{ matrix.target }} -p schnapps-cli -p schnapps-mcp -p schnapps-server
           out="target/${{ matrix.target }}/static-release"
-          ls -lh "$out/sculta" "$out/sculta-mcp" "$out/sculta-server"
-          file "$out/sculta" "$out/sculta-server"
+          ls -lh "$out/schnapps" "$out/schnapps-mcp" "$out/schnapps-server"
+          file "$out/schnapps" "$out/schnapps-server"
 
-          tar -czf "sculta-linux-${{ matrix.arch }}-musl.tar.gz" -C "$out" sculta sculta-mcp
-          tar -czf "sculta-server-linux-${{ matrix.arch }}-musl.tar.gz" -C "$out" sculta-server
+          tar -czf "schnapps-linux-${{ matrix.arch }}-musl.tar.gz" -C "$out" schnapps schnapps-mcp
+          tar -czf "schnapps-server-linux-${{ matrix.arch }}-musl.tar.gz" -C "$out" schnapps-server
 
           # Single-file offline sandbox kit (ChatGPT VM, AWS Lambda Python, air-gapped containers)
           mkdir -p dist/sandbox
-          cp "$out/sculta" dist/sandbox/sculta
-          cp sandbox/sculta.py dist/sandbox/sculta.py
+          cp "$out/schnapps" dist/sandbox/schnapps
+          cp sandbox/schnapps.py dist/sandbox/schnapps.py
           cp SKILL.md dist/sandbox/SKILL.md
-          chmod +x dist/sandbox/sculta
-          (cd dist/sandbox && zip -9 "../../sculta-sandbox-linux-${{ matrix.arch }}.zip" sculta sculta.py SKILL.md)
+          chmod +x dist/sandbox/schnapps
+          (cd dist/sandbox && zip -9 "../../schnapps-sandbox-linux-${{ matrix.arch }}.zip" schnapps schnapps.py SKILL.md)
 
-          sha256sum sculta-*.tar.gz sculta-sandbox-*.zip > "sculta-linux-${{ matrix.arch }}-musl.sha256"
+          sha256sum schnapps-*.tar.gz schnapps-sandbox-*.zip > "schnapps-linux-${{ matrix.arch }}-musl.sha256"
 
       - name: Smoke test static binaries & offline sandbox kit
         run: |
           out="target/${{ matrix.target }}/static-release"
-          ldd "$out/sculta" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
-          ldd "$out/sculta-server" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
-          printf 'flange = box(4,2,0.4) | cut(cyl(0.5,1))\n' | "$out/sculta" eval --strict --out /tmp/ci_flange.glb --render /tmp/ci_flange.png
-          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | "$out/sculta-mcp" | grep -q '"eval"'
+          ldd "$out/schnapps" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+          ldd "$out/schnapps-server" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+          printf 'flange = box(4,2,0.4) | cut(cyl(0.5,1))\n' | "$out/schnapps" eval --strict --out /tmp/ci_flange.glb --render /tmp/ci_flange.png
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | "$out/schnapps-mcp" | grep -q '"eval"'
           test -s /tmp/ci_flange.glb
           test -s /tmp/ci_flange.png
           python3 - <<'PY'
           import sys, zipfile
-          zipfile.ZipFile("sculta-sandbox-linux-${{ matrix.arch }}.zip").extractall("/tmp/ci_sandbox")
+          zipfile.ZipFile("schnapps-sandbox-linux-${{ matrix.arch }}.zip").extractall("/tmp/ci_sandbox")
           sys.path.insert(0, "/tmp/ci_sandbox")
-          import sculta
-          obs = sculta.eval_pipe("flange = box(4,2,0.4) | cut(cyl(0.5,1))", strict=True)
+          import schnapps
+          obs = schnapps.eval_pipe("flange = box(4,2,0.4) | cut(cyl(0.5,1))", strict=True)
           assert "WT=ok" in obs and "NM=0" in obs, obs
-          assert len(sculta.export_mesh("a = box(1,1,1)", "glb")) > 200
-          assert sculta.render_png("a = box(1,1,1)", 128)[:2] == b"\x89P"
-          assert "<svg" in sculta.draw_svg("a = box(1,1,1)")
+          assert len(schnapps.export_mesh("a = box(1,1,1)", "glb")) > 200
+          assert schnapps.render_png("a = box(1,1,1)", 128)[:2] == b"\x89P"
+          assert "<svg" in schnapps.draw_svg("a = box(1,1,1)")
           print("OK sandbox zip verified")
           PY
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: sculta-static-linux-${{ matrix.arch }}
+          name: schnapps-static-linux-${{ matrix.arch }}
           path: |
-            sculta-linux-${{ matrix.arch }}-musl.tar.gz
-            sculta-server-linux-${{ matrix.arch }}-musl.tar.gz
-            sculta-sandbox-linux-*.zip
-            sculta-linux-*.sha256
+            schnapps-linux-${{ matrix.arch }}-musl.tar.gz
+            schnapps-server-linux-${{ matrix.arch }}-musl.tar.gz
+            schnapps-sandbox-linux-*.zip
+            schnapps-linux-*.sha256
 
       - name: Attach static binaries to GitHub Release
         if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/server-v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            sculta-linux-${{ matrix.arch }}-musl.tar.gz
-            sculta-server-linux-${{ matrix.arch }}-musl.tar.gz
-            sculta-sandbox-linux-*.zip
-            sculta-linux-*.sha256
+            schnapps-linux-${{ matrix.arch }}-musl.tar.gz
+            schnapps-server-linux-${{ matrix.arch }}-musl.tar.gz
+            schnapps-sandbox-linux-*.zip
+            schnapps-linux-*.sha256

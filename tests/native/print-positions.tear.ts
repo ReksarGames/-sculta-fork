@@ -1,9 +1,9 @@
-// Build with cargo build --locked -p sculta-print before running this model.
+// Build with cargo build --locked -p schnapps-print before running this model.
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const cli = fileURLToPath(new URL("../../target/debug/sculta-print", import.meta.url));
+const cli = fileURLToPath(new URL("../../target/debug/schnapps-print", import.meta.url));
 const formats = { byte: 5121, short: 5123, float: 5126 };
 type Action = { op: keyof typeof formats };
 

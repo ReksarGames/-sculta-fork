@@ -1,7 +1,7 @@
 // Run the documented examples against the packed npm tarball, the way an agent on the
-// zero-install path (`npx -y sculta-3d ...`) would. Catches docs that teach syntax the
+// zero-install path (`npx -y schnapps-3d ...`) would. Catches docs that teach syntax the
 // published package rejects (#372): it packs the package, installs nothing, and runs the
-// tarball's own `bin/sculta.mjs` on every ```sculta block in SKILL.md plus the
+// tarball's own `bin/schnapps.mjs` on every ```schnapps block in SKILL.md plus the
 // list-of-mesh forms SKILL.md documents.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -11,10 +11,10 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const tmp = mkdtempSync(join(tmpdir(), "sculta-npm-docs-"));
+const tmp = mkdtempSync(join(tmpdir(), "schnapps-npm-docs-"));
 
-function sculta(pkgDir, args, input) {
-  const r = spawnSync(process.execPath, [join(pkgDir, "bin", "sculta.mjs"), ...args], {
+function schnapps(pkgDir, args, input) {
+  const r = spawnSync(process.execPath, [join(pkgDir, "bin", "schnapps.mjs"), ...args], {
     input,
     encoding: "utf8",
     cwd: tmp,
@@ -29,7 +29,7 @@ function fencedBlocks(markdown, lang) {
 
 try {
   // 1. Pack exactly what `npm publish` would ship, and unpack it.
-  const tarball = process.env.SCULTA_TARBALL || join(tmp,
+  const tarball = process.env.SCHNAPPS_TARBALL || join(tmp,
     execFileSync("npm", ["pack", "--silent", "--pack-destination", tmp], {
       cwd: ROOT,
       encoding: "utf8",
@@ -43,22 +43,22 @@ try {
   const pkgVersion = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).version;
   const cargoVersion = readFileSync(join(ROOT, "Cargo.toml"), "utf8").match(/^version\s*=\s*"([^"]+)"/m)[1];
   assert.equal(pkgVersion, cargoVersion, "package.json and Cargo.toml versions differ");
-  const v = sculta(pkgDir, ["--version"]);
+  const v = schnapps(pkgDir, ["--version"]);
   assert.equal(v.code, 0, v.out);
-  assert.equal(v.out.trim(), `sculta ${pkgVersion}`);
+  assert.equal(v.out.trim(), `schnapps ${pkgVersion}`);
   // The CLI reads package.json. Check the compiled engine independently via its GLB stamp.
-  const exported = sculta(pkgDir, ["eval", "--strict", "--out", "version.glb"], "a = box(1,1,1)");
+  const exported = schnapps(pkgDir, ["eval", "--strict", "--out", "version.glb"], "a = box(1,1,1)");
   assert.equal(exported.code, 0, exported.out);
   const glb = readFileSync(join(tmp, "version.glb"));
   const { asset } = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
-  assert.equal(asset.extras.sculta_version, pkgVersion, "stale packed WASM engine");
+  assert.equal(asset.extras.schnapps_version, pkgVersion, "stale packed WASM engine");
 
-  // 3. Every ```sculta recipe in the shipped SKILL.md evaluates strictly.
+  // 3. Every ```schnapps recipe in the shipped SKILL.md evaluates strictly.
   const skill = readFileSync(join(pkgDir, "SKILL.md"), "utf8");
-  const recipes = fencedBlocks(skill, "sculta");
-  assert.ok(recipes.length >= 5, `expected >=5 sculta recipes in SKILL.md, found ${recipes.length}`);
+  const recipes = fencedBlocks(skill, "schnapps");
+  assert.ok(recipes.length >= 5, `expected >=5 schnapps recipes in SKILL.md, found ${recipes.length}`);
   for (const [i, code] of recipes.entries()) {
-    const r = sculta(pkgDir, ["eval", "--strict", "-"], code);
+    const r = schnapps(pkgDir, ["eval", "--strict", "-"], code);
     assert.equal(r.code, 0, `SKILL.md recipe #${i + 1} failed:\n${code}\n---\n${r.out}`);
     assert.ok(r.out.startsWith("OK"), `SKILL.md recipe #${i + 1}:\n${r.out}`);
   }
@@ -72,11 +72,11 @@ try {
     "_holes = [cyl(0.2, 1, at=(-0.6,0,0)), box(0.3,0.3,1, at=(0.6,0,0))]\nplate = box(2, 1, 0.2) | cut(_holes)",
   ];
   for (const code of listForms) {
-    const r = sculta(pkgDir, ["eval", "--strict", "-"], code);
+    const r = schnapps(pkgDir, ["eval", "--strict", "-"], code);
     assert.equal(r.code, 0, `list-of-mesh form failed:\n${code}\n---\n${r.out}`);
   }
 
-  console.log(`OK npm docs examples: sculta-3d@${pkgVersion}, ${recipes.length} SKILL.md recipes, ${listForms.length} list-of-mesh forms`);
+  console.log(`OK npm docs examples: schnapps-3d@${pkgVersion}, ${recipes.length} SKILL.md recipes, ${listForms.length} list-of-mesh forms`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

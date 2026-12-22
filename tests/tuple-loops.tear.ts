@@ -1,10 +1,10 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { target: string; divisor: number };
 
-const scene = host<ScultaSession, Action, number[] | string>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, number[] | string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { target, divisor }) {
     try {
       const p = s.eval([

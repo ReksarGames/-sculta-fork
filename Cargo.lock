@@ -33,11 +33,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "sculta-cad"
+name = "schnapps-cad"
 version = "0.1.0"
 dependencies = [
- "sculta-core",
- "sculta-lang",
+ "schnapps-core",
+ "schnapps-lang",
  "serde",
  "serde_json",
  "smallvec",
@@ -45,16 +45,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "sculta-cli"
+name = "schnapps-cli"
 version = "0.4.7"
 dependencies = [
- "sculta-core",
- "sculta-lang",
+ "schnapps-core",
+ "schnapps-lang",
  "serde_json",
 ]
 
 [[package]]
-name = "sculta-core"
+name = "schnapps-core"
 version = "0.4.7"
 dependencies = [
  "serde",
@@ -64,48 +64,48 @@ dependencies = [
 ]
 
 [[package]]
-name = "sculta-lang"
+name = "schnapps-lang"
 version = "0.4.7"
 dependencies = [
- "sculta-core",
+ "schnapps-core",
  "serde_json",
 ]
 
 [[package]]
-name = "sculta-mcp"
+name = "schnapps-mcp"
 version = "0.4.7"
 dependencies = [
- "sculta-core",
- "sculta-lang",
+ "schnapps-core",
+ "schnapps-lang",
  "serde_json",
 ]
 
 [[package]]
-name = "sculta-print"
+name = "schnapps-print"
 version = "0.4.2"
 dependencies = [
- "sculta-core",
- "sculta-lang",
+ "schnapps-core",
+ "schnapps-lang",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "sculta-server"
+name = "schnapps-server"
 version = "0.4.7"
 dependencies = [
- "sculta-core",
- "sculta-lang",
+ "schnapps-core",
+ "schnapps-lang",
  "serde_json",
 ]
 
 [[package]]
-name = "sculta-wasm"
+name = "schnapps-wasm"
 version = "0.4.7"
 dependencies = [
- "sculta-core",
- "sculta-lang",
+ "schnapps-core",
+ "schnapps-lang",
  "serde_json",
 ]
 

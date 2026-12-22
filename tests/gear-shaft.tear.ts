@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { teeth: number; fit: "aligned" | "fixed" | "clearance" };
-const scene = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { teeth, fit }) {
     const angle = 180 / teeth;
     s.eval(`units("mm")

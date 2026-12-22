@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Result parity of two `sculta` binaries over every script corpus in the repository.
+"""Result parity of two `schnapps` binaries over every script corpus in the repository.
 
-Runs each script with `sculta eval --strict` on a baseline binary and a candidate binary,
+Runs each script with `schnapps eval --strict` on a baseline binary and a candidate binary,
 then compares every reported part: watertight / non-manifold / boundary flags, Euler genus,
 volume, and bounding box. The candidate is also run twice with a `.glb` export so that its
 exports can be checked for byte-for-byte determinism.
 
-Corpora: `bench/csg/*.sculta`, `tests/e2e/fixtures/*.sculta`, `examples/**/*.sculta`, and the
+Corpora: `bench/csg/*.schnapps`, `tests/e2e/fixtures/*.schnapps`, `examples/**/*.schnapps`, and the
 scripts embedded in `bench/stress_matrix_100.py` / `bench/stress_matrix_scenes.py` (plus
 their incremental-edit follow-ups). The stress-matrix modules import `numpy`, `tiktoken` and
 `trimesh` at the top; these are stubbed when missing because only the script text is needed.
 
-    python3 bench/csg_parity.py --baseline /path/to/main/sculta [--candidate target/release/sculta]
+    python3 bench/csg_parity.py --baseline /path/to/main/schnapps [--candidate target/release/schnapps]
 """
 from __future__ import annotations
 
@@ -72,9 +72,9 @@ def stress_scripts() -> list[tuple[str, str]]:
 
 
 def file_scripts() -> list[tuple[str, str]]:
-    paths = sorted((ROOT / "bench" / "csg").glob("*.sculta"))
-    paths += sorted((ROOT / "tests" / "e2e" / "fixtures").glob("*.sculta"))
-    paths += sorted((ROOT / "examples").rglob("*.sculta"))
+    paths = sorted((ROOT / "bench" / "csg").glob("*.schnapps"))
+    paths += sorted((ROOT / "tests" / "e2e" / "fixtures").glob("*.schnapps"))
+    paths += sorted((ROOT / "examples").rglob("*.schnapps"))
     return [(str(p.relative_to(ROOT)), p.read_text()) for p in paths]
 
 
@@ -110,7 +110,7 @@ def bbox_close(a: str, b: str) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--baseline", required=True)
-    ap.add_argument("--candidate", default=str(ROOT / "target" / "release" / "sculta"))
+    ap.add_argument("--candidate", default=str(ROOT / "target" / "release" / "schnapps"))
     ap.add_argument("--only", help="substring filter on script names")
     args = ap.parse_args()
 
@@ -118,7 +118,7 @@ def main() -> int:
     if args.only:
         scripts = [s for s in scripts if args.only in s[0]]
     fails: list[str] = []
-    tmp = Path(tempfile.mkdtemp(prefix="sculta_parity_"))
+    tmp = Path(tempfile.mkdtemp(prefix="schnapps_parity_"))
     for i, (name, code) in enumerate(scripts):
         b_ok, b_parts, b_head = run(args.baseline, code)
         g1, g2 = tmp / "a.glb", tmp / "b.glb"

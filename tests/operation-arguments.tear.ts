@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "bevel" | "remesh" | "decimate"; value: number };
-const modifier = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const modifier = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, value }) {
     const args = op === "bevel" ? "all, " + value : String(value);
     try {

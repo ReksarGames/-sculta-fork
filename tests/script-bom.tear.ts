@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "pipe" | "compact"; bom: boolean };
-const script = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const script = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, bom }) {
     const box = op === "pipe" ? "p = box(1,2,3)" : "new p box 1 2 3";
     try {

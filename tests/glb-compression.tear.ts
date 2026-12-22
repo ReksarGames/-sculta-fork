@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 import { editGlb } from "./glb-fixture";
 
 const extensions = ["KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression"];
@@ -14,8 +14,8 @@ function declareExtension(bytes: Uint8Array, { ext, required }: Action) {
   });
 }
 
-const importer = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const importer = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, a) {
     s.eval("p = box(1,2,3)");
     s.insertAsset("box.glb", declareExtension(s.exportSceneBytes("glb"), a));

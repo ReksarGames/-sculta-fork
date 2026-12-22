@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 import { editGlb } from "./glb-fixture.ts";
 
 type Action = { frames: boolean; pivot: boolean };
 const half = Math.SQRT1_2;
-const scene = host<ScultaSession, Action, number[] | string>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, number[] | string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { frames, pivot }) {
     s.eval('a = box(2,4,6) | group("rig")');
     s.insertAsset("rig.glb", editGlb(s.exportSceneBytes("glb"), doc => {

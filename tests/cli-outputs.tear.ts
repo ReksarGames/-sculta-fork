@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 
-const cli = fileURLToPath(new URL("../bin/sculta.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/schnapps.mjs", import.meta.url));
 const requests = {
   repeated: ["--out", "part.glb", "-o", "part.png"],
   comma: ["--scene", "--out", "part.glb,part.png"],
@@ -14,9 +14,9 @@ const requests = {
 type Action = { op: keyof typeof requests };
 
 const command = host<string, Action, boolean>({
-  open: () => mkdtempSync(join(tmpdir(), "sculta-outputs-")),
+  open: () => mkdtempSync(join(tmpdir(), "schnapps-outputs-")),
   act(cwd, { op }) {
-    const native = process.env.SCULTA_TEST_CLI;
+    const native = process.env.SCHNAPPS_TEST_CLI;
     const r = spawnSync(native || "node", [
       ...(native ? [] : [cli]), "eval", "--size", "192", "--view", "top", ...requests[op],
     ], { cwd, input: "a = box(1,2,3)\nb = box(1,1,1) | move(3,0,0)\n" });

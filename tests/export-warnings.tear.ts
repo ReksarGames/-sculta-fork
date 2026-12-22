@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 
-const cli = fileURLToPath(new URL("../bin/sculta.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/schnapps.mjs", import.meta.url));
 type Action = { op: "eval" | "lint"; scene: boolean };
 
 const command = host<string, Action, boolean>({
-  open: () => mkdtempSync(join(tmpdir(), "sculta-warnings-")),
+  open: () => mkdtempSync(join(tmpdir(), "schnapps-warnings-")),
   act(cwd, { op, scene }) {
-    const native = process.env.SCULTA_TEST_CLI;
+    const native = process.env.SCHNAPPS_TEST_CLI;
     const r = spawnSync(native || "node", [
       ...(native ? [] : [cli]), op, "--json", ...(scene ? ["--scene"] : []),
       "--out", "part.glb,part.stl",

@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "bare" | "quoted" | "assigned" | "selector"; axis: "x" | "y" | "z" };
-const script = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const script = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, axis }) {
     const code = {
       bare: `p = box(${axis},1,1)`,

@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, statSy
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadSculta, evalPipe, exportMesh, renderPng, drawSvg, getSpec, getSpecTopic } from "../lib/index.mjs";
+import { loadSchnapps, evalPipe, exportMesh, renderPng, drawSvg, getSpec, getSpecTopic } from "../lib/index.mjs";
 import {
-  loadSculta as loadEdgeSculta,
+  loadSchnapps as loadEdgeSchnapps,
   evalPipe as evalEdgePipe,
   exportMesh as exportEdgeMesh,
   renderPng as renderEdgePng,
@@ -17,7 +17,7 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
-const tmp = mkdtempSync(join(tmpdir(), "sculta-npm-test-"));
+const tmp = mkdtempSync(join(tmpdir(), "schnapps-npm-test-"));
 
 function sceneNodeNames(path) {
   const glb = readFileSync(path);
@@ -30,7 +30,7 @@ try {
 
   // 1. JS / WASM ESM Library API
   const specPipe = await getSpec();
-  assert.ok(specPipe.includes("Sculta-Pipe"), "specPipe contains Sculta-Pipe");
+  assert.ok(specPipe.includes("Schnapps-Pipe"), "specPipe contains Schnapps-Pipe");
   const gbnf = await getSpec({ gbnf: true });
   assert.ok(/root\s+::=/.test(gbnf), "gbnf contains root rule");
   const deformTopic = await getSpecTopic("deform");
@@ -66,7 +66,7 @@ section(flange, 0.0)
     await exportMesh(weldedPlate, "glb", { strict: true }),
     "welded boolean exports must remain deterministic"
   );
-  const nativeWeldCli = join(ROOT, "target", "release", process.platform === "win32" ? "sculta.exe" : "sculta");
+  const nativeWeldCli = join(ROOT, "target", "release", process.platform === "win32" ? "schnapps.exe" : "schnapps");
   if (existsSync(nativeWeldCli)) {
     const native = JSON.parse(execFileSync(nativeWeldCli, ["eval", "--strict", "--json"], {
       input: weldedPlate, encoding: "utf8",
@@ -82,10 +82,10 @@ section(flange, 0.0)
   assert.equal(png[0], 0x89);
   assert.equal(png[1], 0x50); // PNG signature
   const svg = await drawSvg(flangeCode, { strict: true });
-  assert.ok(svg.includes("<svg") && svg.includes("SCULTA"), "valid SVG blueprint");
+  assert.ok(svg.includes("<svg") && svg.includes("SCHNAPPS"), "valid SVG blueprint");
 
   // Stateful session + tx checkpoint/rollback
-  const engine = await loadSculta();
+  const engine = await loadSchnapps();
   const scaleSession = engine.createSession();
   try {
     scaleSession.eval("base = box(1,1,1)");
@@ -127,7 +127,7 @@ section(flange, 0.0)
       "p = base | add(box(1,1,1) | rot(0,0,0.0000001), at=(1.499999,1,1.5))", { strict: false }
     );
     assert.equal(shifted.boolean_approximate, true);
-    assert.match(shifted.text, /SCULTA_BOOLEAN_APPROXIMATE/);
+    assert.match(shifted.text, /SCHNAPPS_BOOLEAN_APPROXIMATE/);
     for (const data of [booleanSession.exportBytes("glb"), booleanSession.exportSceneBytes("glb")]) {
       const glb = Buffer.from(data);
       const doc = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
@@ -136,7 +136,7 @@ section(flange, 0.0)
     booleanSession.tx("rollback", "clean");
     const exact = booleanSession.eval("p = base | add(box(1,1,1), at=(1.5,1.5,1.5))");
     assert.equal(exact.boolean_approximate, false);
-    assert.doesNotMatch(exact.text, /SCULTA_BOOLEAN_APPROXIMATE/);
+    assert.doesNotMatch(exact.text, /SCHNAPPS_BOOLEAN_APPROXIMATE/);
   } finally {
     booleanSession.free();
   }
@@ -229,20 +229,20 @@ section(flange, 0.0)
   assert.ok(!edgeSrc.includes("node:"), "lib/edge.mjs must contain zero node:* references");
   assert.ok(!workerdSrc.includes("node:"), "lib/workerd.mjs must contain zero node:* references");
   assert.ok(
-    workerdSrc.includes("../wasm/sculta.wasm"),
-    "lib/workerd.mjs must statically import ../wasm/sculta.wasm (ending in .wasm for Wrangler)"
+    workerdSrc.includes("../wasm/schnapps.wasm"),
+    "lib/workerd.mjs must statically import ../wasm/schnapps.wasm (ending in .wasm for Wrangler)"
   );
   assert.ok(
     !/^\s*import\s+.*["']node:/m.test(indexSrc),
     "lib/index.mjs must have zero top-level node:* imports"
   );
 
-  const wasmBytes = readFileSync(join(ROOT, "wasm", "sculta.wasm"));
+  const wasmBytes = readFileSync(join(ROOT, "wasm", "schnapps.wasm"));
   const wasmModule = new WebAssembly.Module(wasmBytes);
-  const edgeEngine1 = await loadEdgeSculta(wasmModule);
-  const edgeEngine2 = await loadEdgeSculta(wasmModule);
+  const edgeEngine1 = await loadEdgeSchnapps(wasmModule);
+  const edgeEngine2 = await loadEdgeSchnapps(wasmModule);
   assert.equal(edgeEngine1, edgeEngine2, "WebAssembly.Module engine is cached");
-  const edgeFresh = await loadEdgeSculta(wasmModule, { fresh: true });
+  const edgeFresh = await loadEdgeSchnapps(wasmModule, { fresh: true });
   assert.notEqual(edgeFresh, edgeEngine1, "{ fresh: true } allocates a distinct WASM instance");
 
   const edgeObs = await evalEdgePipe(flangeCode, { wasm: wasmModule, strict: true });
@@ -255,7 +255,7 @@ section(flange, 0.0)
   assert.equal(edgePng[1], 0x50);
   const edgeSvg = await drawEdgeSvg(flangeCode, { wasm: wasmModule, strict: true });
   assert.ok(edgeSvg.includes("<svg"));
-  assert.ok((await getEdgeSpec({ wasm: wasmModule })).includes("Sculta-Pipe"));
+  assert.ok((await getEdgeSpec({ wasm: wasmModule })).includes("Schnapps-Pipe"));
   assert.ok((await getEdgeSpecTopic("deform", { wasm: wasmModule })).includes("solidify"));
 
   const es = edgeEngine1.createSession();
@@ -275,38 +275,38 @@ section(flange, 0.0)
   // Browser Response + WebAssembly.Instance loading paths
   for (const contentType of ["application/wasm", "application/wasm; charset=utf-8", "Application/Wasm"]) {
     const response = new Response(wasmBytes, { headers: { "content-type": contentType } });
-    const resEngine = await loadEdgeSculta(response, { fresh: true });
+    const resEngine = await loadEdgeSchnapps(response, { fresh: true });
     const rs = resEngine.createSession();
     assert.equal(rs.eval("a = box(1,1,1)", { strict: true }).ok, true, contentType);
     rs.free();
   }
 
   const rawInstance = new WebAssembly.Instance(wasmModule, {});
-  const instEngine = await loadSculta(rawInstance, { fresh: true });
+  const instEngine = await loadSchnapps(rawInstance, { fresh: true });
   const is = instEngine.createSession();
   assert.equal(is.eval("a = cyl(0.5, 2)", { strict: true }).ok, true);
   is.free();
 
   // Trap recovery: WebAssembly.RuntimeError evicts cached engine cleanly
   const trapMod = new WebAssembly.Module(wasmBytes);
-  const cachedBeforeTrap = await loadEdgeSculta(trapMod);
+  const cachedBeforeTrap = await loadEdgeSchnapps(trapMod);
   cachedBeforeTrap.exports = {
     ...cachedBeforeTrap.exports,
-    sculta_spec() {
+    schnapps_spec() {
       throw new WebAssembly.RuntimeError("unreachable");
     },
   };
   assert.throws(() => cachedBeforeTrap.spec(), WebAssembly.RuntimeError);
-  const recoveredEngine = await loadEdgeSculta(trapMod);
+  const recoveredEngine = await loadEdgeSchnapps(trapMod);
   assert.notEqual(recoveredEngine, cachedBeforeTrap, "trapped WASM engine is evicted from cache");
-  assert.ok(recoveredEngine.spec().includes("Sculta-Pipe"));
+  assert.ok(recoveredEngine.spec().includes("Schnapps-Pipe"));
   console.log("PASS 2/5: Edge / Cloudflare Workers / Browser API (WebAssembly.Module, Response, trap recovery, zero node:*)");
 
-  // 2. CLI bin/sculta.mjs
+  // 2. CLI bin/schnapps.mjs
   const pkgVersion = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")).version;
-  const cli = join(ROOT, "bin", "sculta.mjs");
+  const cli = join(ROOT, "bin", "schnapps.mjs");
   const ver = execFileSync(process.execPath, [cli, "--version"], { encoding: "utf-8" }).trim();
-  assert.equal(ver, `sculta ${pkgVersion}`, ver);
+  assert.equal(ver, `schnapps ${pkgVersion}`, ver);
 
   const boxInput = { input: "p = box(1,1,1)\n", encoding: "utf-8" };
   const critique = execFileSync(process.execPath, [cli, "eval", "--critique", "--raw-box"], boxInput);
@@ -426,7 +426,7 @@ section(flange, 0.0)
     [["eval", "--help"], "eval", "--strict"],
     [["lint", "-h"], "lint", "--raw-box"],
     [["render", "--help"], "render", "--view"],
-    [["draw", "missing.sculta", "--help"], "draw", "--out"],
+    [["draw", "missing.schnapps", "--help"], "draw", "--out"],
     [["spec", "--help"], "spec", "--gbnf"],
     [["mcp", "--help"], "mcp", "--root"],
     [["version", "--help"], "version", "-V"],
@@ -435,7 +435,7 @@ section(flange, 0.0)
     const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf-8" });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, "");
-    assert.ok(result.stdout.startsWith(`USAGE:\n  sculta ${command} `), result.stdout);
+    assert.ok(result.stdout.startsWith(`USAGE:\n  schnapps ${command} `), result.stdout);
     assert.ok(result.stdout.includes(expected), result.stdout);
     assert.doesNotMatch(
       result.stdout,
@@ -443,9 +443,9 @@ section(flange, 0.0)
     );
   }
   for (const [args, expected] of [
-    [["help", "bogus"], ["unknown subcommand 'bogus'", "sculta --help"]],
-    [["docs"], ["sculta spec", "sculta --help"]],
-    [["help", "docs"], ["sculta spec", "sculta --help"]],
+    [["help", "bogus"], ["unknown subcommand 'bogus'", "schnapps --help"]],
+    [["docs"], ["schnapps spec", "schnapps --help"]],
+    [["help", "docs"], ["schnapps spec", "schnapps --help"]],
   ]) {
     const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf-8" });
     assert.equal(result.status, 2, result.stderr);
@@ -477,9 +477,9 @@ section(flange, 0.0)
   assert.match(missingOutPath.stderr, /--out requires output path/);
   const oversized = spawnSync(process.execPath, [cli, "eval", "--size", "4294967296"], boxInput);
   assert.equal(oversized.status, 2, oversized.stderr);
-  const dashScript = join(tmp, "-part.sculta");
+  const dashScript = join(tmp, "-part.schnapps");
   writeFileSync(dashScript, boxInput.input);
-  const dashInput = spawnSync(process.execPath, [cli, "eval", "--json", "--", "-part.sculta"], {
+  const dashInput = spawnSync(process.execPath, [cli, "eval", "--json", "--", "-part.schnapps"], {
     cwd: tmp,
     encoding: "utf-8",
   });
@@ -495,7 +495,7 @@ section(flange, 0.0)
   assert.equal(invalidUnit.stdout, "", "usage errors are diagnostics on stderr even with --json");
 
   // Input I/O failures are operational errors, just like export I/O failures.
-  const missingScript = join(tmp, "missing.sculta");
+  const missingScript = join(tmp, "missing.schnapps");
   for (const command of ["eval", "lint"]) {
     const missingJson = spawnSync(process.execPath, [cli, command, "--json", missingScript], {
       encoding: "utf-8",
@@ -504,14 +504,14 @@ section(flange, 0.0)
     assert.equal(missingJson.stderr, "");
     const failure = JSON.parse(missingJson.stdout);
     assert.equal(failure.ok, false);
-    assert.match(failure.error, /ENOENT.*missing\.sculta/u);
+    assert.match(failure.error, /ENOENT.*missing\.schnapps/u);
   }
   const missingText = spawnSync(process.execPath, [cli, "eval", missingScript], {
     encoding: "utf-8",
   });
   assert.equal(missingText.status, 1);
   assert.equal(missingText.stdout, "");
-  assert.match(missingText.stderr, /^ERR: ENOENT.*missing\.sculta/mu);
+  assert.match(missingText.stderr, /^ERR: ENOENT.*missing\.schnapps/mu);
 
   // Issue #306: docs/agent-setup.md smoke test (including features(flange)) works on WASM CLI
   const setupSmoke = spawnSync(process.execPath, [cli, "eval", "--strict", "-"], {
@@ -551,7 +551,7 @@ section(flange, 0.0)
     encoding: "utf-8",
   });
   assert.equal(shiftedCli.status, 3, shiftedCli.stderr);
-  assert.match(JSON.parse(shiftedCli.stdout).error, /invariant violation on 'p': SCULTA_BOOLEAN_APPROXIMATE/);
+  assert.match(JSON.parse(shiftedCli.stdout).error, /invariant violation on 'p': SCHNAPPS_BOOLEAN_APPROXIMATE/);
   assert.ok(!existsSync(shiftedOut));
 
   // A JSON caller should learn when only the last part was written, even with several outputs.
@@ -600,7 +600,7 @@ section(flange, 0.0)
 
   // pow's last bit can differ between native and WASM, so rand rejects such a value instead of moving
   // the part: 2^1.5 is not whole, and 3^33.2 is whole on both targets but a different number and beyond 2^32.
-  // crates/sculta-lang/tests/expression_maths.rs pins the same text on native.
+  // crates/schnapps-lang/tests/expression_maths.rs pins the same text on native.
   for (const expr of ["pow(2,1.5)", "pow(3,33.2)"]) {
     let randErr = "";
     try {
@@ -680,14 +680,14 @@ section(flange, 0.0)
   const topViewBytes = await renderPng(twoPartCode, 128, { scene: true, view: "top", strict: true });
   assert.equal(topViewBytes[0], 0x89);
   assert.equal(topViewBytes[1], 0x50);
-  console.log("PASS 3/5: CLI bin/sculta.mjs (eval --strict, --unit mm, --scene, --view, exit codes, .glb/.png/.svg)");
+  console.log("PASS 3/5: CLI bin/schnapps.mjs (eval --strict, --unit mm, --scene, --view, exit codes, .glb/.png/.svg)");
 
   // 3. Test every recipe inside SKILL.md via npm WASM CLI + verify packaged docs/llms.txt links (#102, #103)
   const skillMd = readFileSync(join(ROOT, "SKILL.md"), "utf-8");
-  const recipes = [...skillMd.matchAll(/```sculta\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]);
+  const recipes = [...skillMd.matchAll(/```schnapps\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]);
   assert.equal(recipes.length, 5, "SKILL.md has 5 recipes");
   const docsReadme = readFileSync(join(ROOT, "docs", "README.md"), "utf-8");
-  assert.ok(docsReadme.includes("five smoke-tested `Sculta-Pipe` recipes"), "docs/README.md recipe count matches SKILL.md");
+  assert.ok(docsReadme.includes("five smoke-tested `Schnapps-Pipe` recipes"), "docs/README.md recipe count matches SKILL.md");
   const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8"));
   assert.ok(pkgJson.files.includes("docs/"), "package.json files must include docs/ so llms.txt links resolve");
   const llmsTxt = readFileSync(join(ROOT, "llms.txt"), "utf-8");
@@ -705,7 +705,7 @@ section(flange, 0.0)
   }
   console.log(`PASS 4/5: SKILL.md (${recipes.length}/${recipes.length} recipes verified on WASM CLI)`);
 
-  // 4. MCP stdio server bin/sculta-mcp.mjs (full native parity: fused eval+out, batch paths[], view, inspect(part), delta-first, staleness, --log)
+  // 4. MCP stdio server bin/schnapps-mcp.mjs (full native parity: fused eval+out, batch paths[], view, inspect(part), delta-first, staleness, --log)
   const mcpGlb = join(tmp, "mcp.glb");
   const mcpSceneGlb = join(tmp, "mcp-scene.glb");
   const mcpPng = join(tmp, "nested", "mcp.png");
@@ -748,7 +748,7 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 14, method: "tools/call", params: { name: "export", arguments: { paths: [completedExport, failedExport, skippedExport] } } },
   ];
   const mcpResponses = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--log", mcpLog], {
+    const child = spawn(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs"), "--log", mcpLog], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -861,7 +861,7 @@ section(flange, 0.0)
       child.stdin.end();
     });
 
-  const wasmParity = await runMcpServer(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")]);
+  const wasmParity = await runMcpServer(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs")]);
   const w1 = wasmParity[1].result.content[0].text;
   assert.ok(!w1.includes("lint["), `expected 0 auto-lint warnings on clean DAG+text3d scene, got:\n${w1}`);
   assert.ok(w1.includes("note: scene includes") && w1.includes("consumed helper"), `expected --scene helper note, got:\n${w1}`);
@@ -870,7 +870,7 @@ section(flange, 0.0)
   const w3 = wasmParity[3].result.content[0].text;
   assert.match(w3, /^OK checkpoint 'parity' saved \(parts=\d+, rev=r\d+\)$/, `checkpoint text must name the revision, got:\n${w3}`);
 
-  const nativeMcp = join(ROOT, "target", "release", "sculta-mcp");
+  const nativeMcp = join(ROOT, "target", "release", "schnapps-mcp");
   if (existsSync(nativeMcp)) {
     const nativeParity = await runMcpServer(nativeMcp, []);
     const n1 = nativeParity[1].result.content[0].text;
@@ -882,7 +882,7 @@ section(flange, 0.0)
   }
   const invalidPreview = join(tmp, "invalid-preview.png");
   const invalidPreviewGlb = join(tmp, "invalid-preview.glb");
-  const renderOptionsRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")], {
+  const renderOptionsRun = spawnSync(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs")], {
     encoding: "utf-8",
     input: [
       ["eval", { code: "base = box(1,1,1)" }],
@@ -929,7 +929,7 @@ section(flange, 0.0)
     "ERR: 'tag' must be a string, got 7",
     `ERR: 'strict' must be a boolean, got "false"`,
   ];
-  const wasmTypes = runTypes(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")]);
+  const wasmTypes = runTypes(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs")]);
   assert.deepEqual(wasmTypes.slice(1, 6).map((r) => [r.isError, r.content[0].text]), typesExpected.map((t) => [true, t]));
   assert.equal(wasmTypes[6].isError, false, wasmTypes[6].content[0].text);
   assert.ok(wasmTypes[6].content[0].text.includes("512x512"), wasmTypes[6].content[0].text);
@@ -959,7 +959,7 @@ section(flange, 0.0)
     assert.match(journalWarnings[0], /could not write the MCP journal/);
     assert.ok(journalWarnings[0].includes(badJournalPath));
   };
-  checkJournalFailure(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")]);
+  checkJournalFailure(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs")]);
   if (existsSync(nativeMcp)) checkJournalFailure(nativeMcp, []);
 
   // Issue #144, #168, #171: tagless rollback, stale render preserved on PNG write error, clamped preview size text
@@ -989,7 +989,7 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "tx", arguments: { action: "rollback" } } },
   ];
   const regResps = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")], {
+    const child = spawn(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs")], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -1056,7 +1056,7 @@ section(flange, 0.0)
       child.stdin.write(argRequests.map((r) => JSON.stringify(r)).join("\n") + "\n");
       child.stdin.end();
     });
-  const argResps = await runArgMcp(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")]);
+  const argResps = await runArgMcp(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs")]);
   const argTexts = argResps.slice(2, 6).map((r) => [r.result.isError, r.result.content[0].text]);
   assert.deepEqual(argTexts, [
     [true, "ERR: export: unknown argument 'camera' (valid: part, path, paths, scene, size, view)"],
@@ -1075,7 +1075,7 @@ section(flange, 0.0)
   }
 
   const conflictPath = join(tmp, "conflicting-target.glb");
-  const selectionRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")], {
+  const selectionRun = spawnSync(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs")], {
     encoding: "utf-8",
     input: [
       ["eval", { code: "base = box(1,1,1)" }],
@@ -1094,7 +1094,7 @@ section(flange, 0.0)
   }
   assert.equal(existsSync(conflictPath), false);
   assert.doesNotMatch(afterRejectedEval.result.content[0].text, /extra:/);
-  console.log("PASS 5/5: MCP stdio server bin/sculta-mcp.mjs (fused eval+out, auto-lint, DAG provenance, inline hints, batch paths[], view, inspect(part+features), delta-first, staleness, --log, native parity, #144/#168/#171)");
+  console.log("PASS 5/5: MCP stdio server bin/schnapps-mcp.mjs (fused eval+out, auto-lint, DAG provenance, inline hints, batch paths[], view, inspect(part+features), delta-first, staleness, --log, native parity, #144/#168/#171)");
 
   // 6. Opt-in --root confinement: refuse writes/loads outside the root (all-or-nothing), follow symlinks (including dangling)
   const rootDir = join(tmp, "root");
@@ -1112,7 +1112,7 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "export", arguments: { paths: [join(rootDir, "nested", "ok.glb")] } } },
   ];
   const rootResponses = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir], {
+    const child = spawn(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs"), "--root", rootDir], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -1149,7 +1149,7 @@ section(flange, 0.0)
   );
   const fakeBrokenBlender = join(__dirname, "fixtures", "blender-python-error.sh");
   const failedBlend = join(rootDir, "failed.blend");
-  const failedBlendRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta.mjs"), "eval", "--json", "--out", failedBlend], {
+  const failedBlendRun = spawnSync(process.execPath, [join(ROOT, "bin", "schnapps.mjs"), "eval", "--json", "--out", failedBlend], {
     input: "p = box(1,1,1)\n",
     env: { ...process.env, BLENDER_BIN: fakeBrokenBlender },
     encoding: "utf-8",
@@ -1163,7 +1163,7 @@ section(flange, 0.0)
     // root/link/.. is tmp on disk, though it reads as root on paper.
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export", arguments: { path: rootDir + "/link/../escape.stl" } } },
   ];
-  const blendRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir], {
+  const blendRun = spawnSync(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs"), "--root", rootDir], {
     input: blendReqs.map((r) => JSON.stringify(r)).join("\n") + "\n",
     env: { ...process.env, BLENDER_BIN: fakeBlender },
     encoding: "utf-8",
@@ -1183,11 +1183,11 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "eval", arguments: { code: 'c = load("rel.glb")' } } },
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "export", arguments: { path: "../rel-escape.glb" } } },
   ];
-  const relRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", rootDir, "--log", "rel.jsonl"], {
+  const relRun = spawnSync(process.execPath, [join(ROOT, "bin", "schnapps-mcp.mjs"), "--root", rootDir, "--log", "rel.jsonl"], {
     cwd: outsideDir,
     input: relReqs.map((r) => JSON.stringify(r)).join("\n") + "\n",
     encoding: "utf-8",
-    env: { ...process.env, SCULTA_MCP_ROOT: "", SCULTA_MCP_LOG: "" },
+    env: { ...process.env, SCHNAPPS_MCP_ROOT: "", SCHNAPPS_MCP_LOG: "" },
   });
   assert.equal(relRun.status, 0, relRun.stderr);
   const relResps = relRun.stdout.trim().split("\n").map((l) => JSON.parse(l));

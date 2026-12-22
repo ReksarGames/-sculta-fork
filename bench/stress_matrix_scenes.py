@@ -10,9 +10,9 @@ Tests 20 diverse models spanning:
     all 7 render views, and multi-format exports (.glb, .stl, .svg, .png, .3mf, .step)
 
 Independently verifies every case on:
-  1. Native `sculta-mcp` (new `feat/sagent-mcp-ergonomics`)
-  2. WASM `bin/sculta-mcp.mjs` (`wasm/sculta.wasm`) parity
-  3. Before (`main` release `sculta-mcp`) for turns, tokens, and latency delta
+  1. Native `schnapps-mcp` (new `feat/sagent-mcp-ergonomics`)
+  2. WASM `bin/schnapps-mcp.mjs` (`wasm/schnapps.wasm`) parity
+  3. Before (`main` release `schnapps-mcp`) for turns, tokens, and latency delta
   4. Independent `trimesh` watertightness, volume parity, and multi-layer Z-slicing
 """
 from __future__ import annotations
@@ -35,9 +35,9 @@ ENC = tiktoken.get_encoding("o200k_base")
 WT_ROOT = Path(__file__).resolve().parent.parent
 MAIN_ROOT = WT_ROOT.parent.parent if WT_ROOT.parent.name == ".worktrees" else WT_ROOT
 
-NATIVE_AFTER = WT_ROOT / "target/release/sculta-mcp"
-WASM_AFTER = ["node", str(WT_ROOT / "bin/sculta-mcp.mjs")]
-NATIVE_BEFORE = MAIN_ROOT / "target/release/sculta-mcp"
+NATIVE_AFTER = WT_ROOT / "target/release/schnapps-mcp"
+WASM_AFTER = ["node", str(WT_ROOT / "bin/schnapps-mcp.mjs")]
+NATIVE_BEFORE = MAIN_ROOT / "target/release/schnapps-mcp"
 
 UNIT_TO_M = {
     "m": 1.0,
@@ -296,7 +296,7 @@ tapered = cyl(0.55, 3.0, segs=24, z0=0) | deform("taper", axis=z, factor=0.45, s
             view="front",
             code="""units("mm")
 _plaque = box(95, 28, 6, z0=0) | bevel(vertical, 3, segs=2)
-_label = text3d("SCULTA 3D", height=12, depth=3.5) | align_z0(5.5)
+_label = text3d("SCHNAPPS 3D", height=12, depth=3.5) | align_z0(5.5)
 badge = _plaque | add(_label) | mat("anodized", color=(0.14, 0.38, 0.62), metallic=0.8, roughness=0.25)""",
             extra_formats=("glb", "stl", "svg", "png"),
         ),
@@ -392,7 +392,7 @@ def run_mcp(cmd: List[str], calls: List[Tuple[str, Dict[str, Any]]], log_path: O
     return resps, dt_ms
 
 
-def _glb_is_sculta_yup(path: Path) -> bool:
+def _glb_is_schnapps_yup(path: Path) -> bool:
     if path.suffix.lower() != ".glb":
         return False
     try:
@@ -401,7 +401,7 @@ def _glb_is_sculta_yup(path: Path) -> bool:
             return False
         jlen = int.from_bytes(data[12:16], "little")
         meta = json.loads(data[20 : 20 + jlen].decode("utf-8"))
-        return bool(meta.get("asset", {}).get("extras", {}).get("sculta_yup"))
+        return bool(meta.get("asset", {}).get("extras", {}).get("schnapps_yup"))
     except Exception:
         return False
 
@@ -421,7 +421,7 @@ def verify_with_trimesh(mesh_path: Path, is_scene: bool) -> Dict[str, Any]:
             [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             dtype=np.float64,
         )
-        if _glb_is_sculta_yup(mesh_path)
+        if _glb_is_schnapps_yup(mesh_path)
         else None
     )
     all_wt = True
@@ -496,7 +496,7 @@ def main() -> None:
                 for r in res_after:
                     assert not r["result"].get("isError", False), f"native after error: {r}"
 
-                # 2. AFTER (WASM): exact same workflow on bin/sculta-mcp.mjs!
+                # 2. AFTER (WASM): exact same workflow on bin/schnapps-mcp.mjs!
                 wasm_paths = [str(td / f"wasm.{ext}") for ext in tc.extra_formats]
                 wasm_calls = list(after_calls)
                 wasm_calls[0] = ("eval", {**after_calls[0][1], "out": wasm_paths})

@@ -1,10 +1,10 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "union"; angle: number; y: number };
-const scene = host<ScultaSession, Action, boolean>({
+const scene = host<SchnappsSession, Action, boolean>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.eval("base = box(2,2,2)");
     s.tx("checkpoint", "clean");
     return s;
@@ -18,7 +18,7 @@ const scene = host<ScultaSession, Action, boolean>({
     const theta = angle * Math.PI / 180;
     const expected = x + (Math.cos(theta) + Math.sin(theta)) / 2;
     const moved = Math.abs(obs.parts.p.bbox_max[0] - expected) > 1e-8;
-    const warnings = obs.warnings.filter(w => w.includes("SCULTA_BOOLEAN_APPROXIMATE"));
+    const warnings = obs.warnings.filter(w => w.includes("SCHNAPPS_BOOLEAN_APPROXIMATE"));
     return warnings.length === Number(moved) && Boolean(obs.boolean_approximate) === moved;
   },
   close: s => s.free(),

@@ -1,20 +1,20 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action =
   | { op: "move" | "pivot" }
   | { op: "unit"; unit: "mm" | "um" }
   | { op: "roundtrip"; before: number[] };
 
-function bounds(session: ScultaSession) {
+function bounds(session: SchnappsSession) {
   const p = session.inspect().parts.p;
   // GLB stores float32 positions. Compare in model units at four decimal places.
   return [...p.bbox_min, ...p.bbox_max].map(x => Number(x.toFixed(4)));
 }
 
-const scene = host<ScultaSession, Action, number[] | null, number[]>({
+const scene = host<SchnappsSession, Action, number[] | null, number[]>({
   async open() {
-    const session = (await loadSculta()).createSession();
+    const session = (await loadSchnapps()).createSession();
     session.eval("p = box(1,2,3)");
     return session;
   },

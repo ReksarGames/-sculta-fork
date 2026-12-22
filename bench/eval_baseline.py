@@ -88,7 +88,7 @@ def call_openrouter(
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
-            "X-Title": "sculta-bench",
+            "X-Title": "schnapps-bench",
         },
         method="POST",
     )

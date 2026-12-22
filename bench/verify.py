@@ -60,7 +60,7 @@ class VerifyResult:
     blender_import_ok: Optional[bool] = None
 
 
-def _glb_is_sculta_yup(path: Path) -> bool:
+def _glb_is_schnapps_yup(path: Path) -> bool:
     if path.suffix.lower() != ".glb":
         return False
     try:
@@ -69,7 +69,7 @@ def _glb_is_sculta_yup(path: Path) -> bool:
             return False
         jlen = int.from_bytes(data[12:16], "little")
         meta = json.loads(data[20 : 20 + jlen].decode("utf-8"))
-        return bool(meta.get("asset", {}).get("extras", {}).get("sculta_yup"))
+        return bool(meta.get("asset", {}).get("extras", {}).get("schnapps_yup"))
     except Exception:
         return False
 
@@ -86,7 +86,7 @@ def load_unified_mesh(path: Path) -> trimesh.Trimesh:
     else:
         raise ValueError(f"Unsupported loaded type: {type(loaded)}")
     # Convert spec-compliant Y-up glTF exports (x, z, -y) back to Z-up for comparison against Z-up references
-    if _glb_is_sculta_yup(path):
+    if _glb_is_schnapps_yup(path):
         yup_to_zup = np.array(
             [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             dtype=np.float64,

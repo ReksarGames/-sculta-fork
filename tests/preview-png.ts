@@ -1,6 +1,6 @@
 import { inflateSync } from "node:zlib";
 
-// Sculta writes 8-bit RGB or RGBA scanlines with the PNG Sub filter.
+// Schnapps writes 8-bit RGB or RGBA scanlines with the PNG Sub filter.
 export function pixels(bytes: Uint8Array) {
   const png = Buffer.from(bytes);
   const channels = png[25] === 6 ? 4 : 3;

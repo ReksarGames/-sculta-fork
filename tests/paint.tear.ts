@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "box" | "sphere" | "cut" | "add" };
 const paint = "vcolor(low=(1,0,0),high=(0,0,1))";
-const scene = host<ScultaSession, Action, boolean>({
+const scene = host<SchnappsSession, Action, boolean>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.eval(`base = sphere(1,segs=16) | ${paint}`);
     return s;
   },

@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "triangle" | "over-budget" | "mismatch" };
-const reader = host<ScultaSession, Action, boolean>({
-  async open() { return (await loadSculta()).createSession(); },
+const reader = host<SchnappsSession, Action, boolean>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op }) {
     const count = op === "over-budget" ? 200_001 : 1;
     const bytes = Buffer.alloc(84 + count * 50);

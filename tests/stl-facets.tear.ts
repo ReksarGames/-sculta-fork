@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const vertices = ["vertex 0 0 0", "vertex 1 0 0", "vertex 0 1 0"];
 const facet = (points: string[]) =>
@@ -15,8 +15,8 @@ const cases = {
 };
 type Action = { op: keyof typeof cases };
 
-const reader = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const reader = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op }) {
     s.insertAsset("panel.stl", Buffer.from("solid panel\n" + cases[op] + "\nendsolid panel\n"));
     try {

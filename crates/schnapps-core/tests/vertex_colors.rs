@@ -1,0 +1,396 @@
+//! Tests for per-corner vertex colors (`Face::colors`), `op_vcolor`, and glTF 2.0 `COLOR_0` export/import.
+
+use schnapps_core::boolean::{boolean_op, BoolOp};
+use schnapps_core::export::write_glb_bytes;
+use schnapps_core::import::read_glb_bytes_with_opts;
+use schnapps_core::math::Vec3;
+use schnapps_core::mesh::PolyMesh;
+use schnapps_core::ops::{decimate_mesh, mirror_mesh, op_vcolor, VColorParams};
+use schnapps_core::primitives::{make_box, make_sphere};
+use schnapps_core::selector::FaceSelector;
+use schnapps_core::{MeshInvariants, Scene};
+
+fn parse_glb_json(glb: &[u8]) -> serde_json::Value {
+    assert!(glb.len() >= 20 && &glb[0..4] == b"glTF", "invalid GLB header");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_bytes = &glb[20..20 + json_len];
+    serde_json::from_slice(json_bytes).expect("valid GLB JSON chunk")
+}
+
+#[test]
+fn vcolor_height_gradient_and_glb_color0_roundtrip() {
+    let cube = make_box(1.0, 1.0, 2.0, 1);
+    let low = [0.2, 0.3, 0.4, 1.0];
+    let high = [0.8, 0.9, 1.0, 1.0];
+    let painted = op_vcolor(
+        &cube,
+        &VColorParams {
+            low: Some(low),
+            high: Some(high),
+            axis: 2,
+            ..Default::default()
+        },
+    )
+    .expect("gradient vcolor");
+
+    let inv = MeshInvariants::compute(&painted);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "inv={inv:?}");
+
+    // Verify top corners match `high` and bottom corners match `low`.
+    let mut saw_low = false;
+    let mut saw_high = false;
+    for f in &painted.faces {
+        assert_eq!(f.colors.len(), f.verts.len());
+        for (&vi, &col) in f.verts.iter().zip(&f.colors) {
+            let z = painted.verts[vi].z;
+            if z < -0.9 {
+                saw_low = true;
+                for k in 0..4 {
+                    assert!((col[k] - low[k]).abs() < 1e-5, "low mismatch: {col:?}");
+                }
+            } else if z > 0.9 {
+                saw_high = true;
+                for k in 0..4 {
+                    assert!((col[k] - high[k]).abs() < 1e-5, "high mismatch: {col:?}");
+                }
+            }
+        }
+    }
+    assert!(saw_low && saw_high);
+
+    // Export single-part GLB and inspect COLOR_0 accessor.
+    let glb = write_glb_bytes(&painted, true).expect("write_glb_bytes");
+    let doc = parse_glb_json(&glb);
+    let prim = &doc["meshes"][0]["primitives"][0];
+    let col_acc_idx = prim["attributes"]["COLOR_0"]
+        .as_u64()
+        .expect("COLOR_0 attribute present") as usize;
+    let pos_acc_idx = prim["attributes"]["POSITION"].as_u64().expect("POSITION") as usize;
+    let col_acc = &doc["accessors"][col_acc_idx];
+    let pos_acc = &doc["accessors"][pos_acc_idx];
+    assert_eq!(col_acc["componentType"].as_u64(), Some(5123)); // UNSIGNED_SHORT
+    assert_eq!(col_acc["normalized"].as_bool(), Some(true));
+    assert_eq!(col_acc["type"].as_str(), Some("VEC4"));
+    assert_eq!(col_acc["count"].as_u64(), pos_acc["count"].as_u64());
+
+    // Plain uncolored mesh must NOT emit COLOR_0.
+    let plain_glb = write_glb_bytes(&cube, true).expect("plain glb");
+    let plain_doc = parse_glb_json(&plain_glb);
+    assert!(plain_doc["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"].is_null());
+
+    // Roundtrip through GLB importer preserves Face::colors accurately.
+    let imported = read_glb_bytes_with_opts(&glb, Some(true)).expect("read_glb_bytes");
+    assert!(imported.faces.iter().all(|f| f.colors.len() == f.verts.len()));
+    let mut rt_low = false;
+    let mut rt_high = false;
+    for f in &imported.faces {
+        for (&vi, &col) in f.verts.iter().zip(&f.colors) {
+            let z = imported.verts[vi].z;
+            if z < -0.9 {
+                rt_low = true;
+                for k in 0..3 {
+                    assert!((col[k] - low[k]).abs() < 2e-3, "rt low mismatch: {col:?}");
+                }
+            } else if z > 0.9 {
+                rt_high = true;
+                for k in 0..3 {
+                    assert!((col[k] - high[k]).abs() < 2e-3, "rt high mismatch: {col:?}");
+                }
+            }
+        }
+    }
+    assert!(rt_low && rt_high);
+}
+
+#[test]
+fn vcolor_toon_steps_and_ao_directional_shading() {
+    let sphere = make_sphere(1.0, 12, 8, 1);
+    let toon = op_vcolor(
+        &sphere,
+        &VColorParams {
+            color: Some([0.9, 0.6, 0.3, 1.0]),
+            sun: Some(Vec3::new(0.0, 0.0, 1.0)),
+            ambient: 0.3,
+            steps: 3,
+            ao: 0.25,
+            ..Default::default()
+        },
+    )
+    .expect("toon vcolor");
+
+    let mut top_r = 0.0f32;
+    let mut bot_r = 1.0f32;
+    for (fi, f) in toon.faces.iter().enumerate() {
+        let n = toon.face_normal(fi);
+        if n.z > 0.8 {
+            top_r = top_r.max(f.colors[0][0]);
+        } else if n.z < -0.8 {
+            bot_r = bot_r.min(f.colors[0][0]);
+        }
+    }
+    assert!(top_r > 0.85, "sunlit top should stay bright, got {top_r}");
+    assert!(bot_r < 0.25, "shadowed + AO underside should darken, got {bot_r}");
+}
+
+#[test]
+fn vcolor_selective_faces_and_multiply_layering() {
+    let cube = make_box(1.0, 1.0, 1.0, 1);
+    let top_red = op_vcolor(
+        &cube,
+        &VColorParams {
+            selector: Some(FaceSelector::parse_simple("top").expect("top")),
+            color: Some([1.0, 0.0, 0.0, 1.0]),
+            ..Default::default()
+        },
+    )
+    .expect("top red");
+    let layered = op_vcolor(
+        &top_red,
+        &VColorParams {
+            color: Some([0.5, 0.5, 0.5, 1.0]),
+            multiply: true,
+            ..Default::default()
+        },
+    )
+    .expect("multiply pass");
+
+    let mut checked_top = false;
+    let mut checked_other = false;
+    for (fi, f) in layered.faces.iter().enumerate() {
+        let n = layered.face_normal(fi);
+        if n.z > 0.9 {
+            checked_top = true;
+            assert!((f.colors[0][0] - 0.5).abs() < 1e-5 && f.colors[0][1].abs() < 1e-5);
+        } else {
+            checked_other = true;
+            assert!((f.colors[0][0] - 0.5).abs() < 1e-5 && (f.colors[0][1] - 0.5).abs() < 1e-5);
+        }
+    }
+    assert!(checked_top && checked_other);
+}
+
+#[test]
+fn scene_glb_exports_color0_only_for_colored_parts() {
+    let mut scene = Scene::new();
+    let colored = op_vcolor(
+        &make_box(1.0, 1.0, 1.0, 1),
+        &VColorParams {
+            color: Some([0.3, 0.7, 0.9, 1.0]),
+            ..Default::default()
+        },
+    )
+    .expect("colored box");
+    let plain = make_box(1.0, 1.0, 1.0, 2);
+    scene.set_part("colored", colored).expect("set colored");
+    scene.set_part("plain", plain).expect("set plain");
+
+    let glb = scene.export_scene_glb_bytes(true).expect("scene glb");
+    let doc = parse_glb_json(&glb);
+    let meshes = doc["meshes"].as_array().expect("meshes array");
+    let colored_count = meshes
+        .iter()
+        .filter(|m| !m["primitives"][0]["attributes"]["COLOR_0"].is_null())
+        .count();
+    let plain_count = meshes
+        .iter()
+        .filter(|m| m["primitives"][0]["attributes"]["COLOR_0"].is_null())
+        .count();
+    assert_eq!(colored_count, 1, "exactly one mesh should carry COLOR_0");
+    assert_eq!(plain_count, 1, "uncolored mesh should omit COLOR_0");
+}
+
+const LOW: [f32; 4] = [0.9, 0.2, 0.1, 1.0];
+const HIGH: [f32; 4] = [0.1, 0.3, 0.9, 1.0];
+
+/// A sphere painted with a z gradient from `LOW` at `at.z - 1` to `HIGH` at `at.z + 1`.
+fn painted_sphere(at: Vec3) -> PolyMesh {
+    let mut sphere = make_sphere(1.0, 32, 16, 1);
+    sphere.translate(at);
+    op_vcolor(&sphere, &VColorParams { low: Some(LOW), high: Some(HIGH), axis: 2, ..Default::default() })
+        .expect("gradient vcolor")
+}
+
+/// The color `painted_sphere(at)` gives height `z`: linear, so interpolation reproduces it exactly.
+fn gradient_at(z: f64, at: Vec3) -> [f32; 4] {
+    let t = ((z - (at.z - 1.0)) / 2.0).clamp(0.0, 1.0) as f32;
+    [0, 1, 2, 3].map(|k| LOW[k] + t * (HIGH[k] - LOW[k]))
+}
+
+/// Checks every colored corner against the gradient; returns (colored, uncolored) face counts,
+/// with the faces tagged `tool_tag` required to be the uncolored ones.
+fn check_gradient(m: &PolyMesh, at: Vec3, tool_tag: &str, tol: f32) -> (usize, usize) {
+    let (mut colored, mut plain) = (0, 0);
+    for f in &m.faces {
+        let from_tool = f.tags.iter().any(|t| t.as_str() == tool_tag);
+        if f.colors.is_empty() {
+            assert!(from_tool, "a face of the painted part lost its colors: tags {:?}", f.tags);
+            plain += 1;
+            continue;
+        }
+        assert!(!from_tool, "a face of the unpainted tool got colors");
+        assert_eq!(f.colors.len(), f.verts.len());
+        for (&vi, c) in f.verts.iter().zip(&f.colors) {
+            let want = gradient_at(m.verts[vi].z, at);
+            let err = (0..4).map(|k| (c[k] - want[k]).abs()).fold(0.0f32, f32::max);
+            assert!(err <= tol, "corner at {:?}: {c:?}, gradient gives {want:?}", m.verts[vi]);
+        }
+        colored += 1;
+    }
+    (colored, plain)
+}
+
+#[test]
+fn booleans_keep_and_interpolate_vertex_colors() {
+    let at = Vec3::new(0.0, 0.0, 0.0);
+    let painted = painted_sphere(at);
+    // A box through the top of the sphere: it splits sphere faces, and most faces stay whole.
+    let mut tool = make_box(0.8, 0.8, 0.8, 2);
+    tool.translate(Vec3::new(0.2, 0.1, 0.9));
+    for op in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
+        let res = boolean_op(&painted, &tool, op, Some("box"), 3).expect("boolean");
+        let (colored, plain) = check_gradient(&res, at, "bool:box", 1e-4);
+        assert!(colored > 0 && plain > 0, "{op:?}: {colored} colored, {plain} plain faces");
+    }
+}
+
+#[test]
+fn box_booleans_interpolate_split_faces_and_inserted_edge_corners() {
+    let painted = op_vcolor(
+        &make_box(2.0, 2.0, 2.0, 1),
+        &VColorParams { low: Some(LOW), high: Some(HIGH), axis: 2, ..Default::default() },
+    ).expect("gradient vcolor");
+    let mut tool = make_box(1.0, 1.0, 1.0, 2);
+    tool.translate(Vec3::new(1.0, 0.0, 0.0));
+    for op in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
+        let out = boolean_op(&painted, &tool, op, Some("box"), 3).expect("box boolean");
+        let (colored, plain) = check_gradient(&out, Vec3::ZERO, "bool:box", 1e-6);
+        assert!(colored > 0 && plain > 0);
+        if op != BoolOp::Intersect {
+            assert!(out.faces.iter().any(|f| f.colors.len() > 4), "expected extra edge corners");
+        }
+    }
+}
+
+#[test]
+fn a_painted_tool_keeps_its_own_colors_through_a_boolean() {
+    let (at_a, at_b) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.2));
+    let res = boolean_op(&painted_sphere(at_a), &painted_sphere(at_b), BoolOp::Union, Some("top"), 3)
+        .expect("union");
+    let (mut from_a, mut from_b) = (0, 0);
+    for f in &res.faces {
+        assert_eq!(f.colors.len(), f.verts.len(), "every face of two painted parts keeps colors");
+        let at = if f.tags.iter().any(|t| t.as_str() == "bool:top") {
+            from_b += 1;
+            at_b
+        } else {
+            from_a += 1;
+            at_a
+        };
+        for (&vi, c) in f.verts.iter().zip(&f.colors) {
+            let want = gradient_at(res.verts[vi].z, at);
+            assert!((0..4).all(|k| (c[k] - want[k]).abs() <= 1e-4), "{c:?} vs {want:?}");
+        }
+    }
+    assert!(from_a > 0 && from_b > 0);
+}
+
+#[test]
+fn coplanar_faces_of_two_painted_parts_keep_their_own_colors() {
+    // Two slabs side by side, painted red and blue: the union's top, bottom, front and back are
+    // each one plane made of faces from both. Cleanup must not stretch a red face over the blue side.
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+    let paint = |m: &PolyMesh, c| op_vcolor(m, &VColorParams { color: Some(c), ..Default::default() }).expect("vcolor");
+    let a = paint(&make_box(2.0, 2.0, 1.0, 1), red);
+    let mut b = make_box(2.0, 2.0, 1.0, 2);
+    b.translate(Vec3::new(2.0, 0.0, 0.0));
+    let b = paint(&b, blue);
+    let res = boolean_op(&a, &b, BoolOp::Union, Some("b"), 3).expect("union");
+    let inside = |p: Vec3, c: Vec3| (p.x - c.x).abs() <= 1.0 + 1e-9 && (p.y - c.y).abs() <= 1.0 + 1e-9;
+    let mut top = [false; 2];
+    for f in &res.faces {
+        assert_eq!(f.colors.len(), f.verts.len(), "every face of two painted parts keeps colors");
+        let is_red = f.colors.iter().all(|c| *c == red);
+        assert!(is_red || f.colors.iter().all(|c| *c == blue), "a face mixes the two colors: {:?}", f.colors);
+        let center = if is_red { Vec3::new(0.0, 0.0, 0.0) } else { Vec3::new(2.0, 0.0, 0.0) };
+        for &vi in &f.verts {
+            let p = res.verts[vi];
+            assert!(inside(p, center), "a {} face reaches {p:?}, outside its own part", if is_red { "red" } else { "blue" });
+        }
+        if f.verts.iter().all(|&vi| (res.verts[vi].z - 0.5).abs() < 1e-9) {
+            top[usize::from(is_red)] = true;
+        }
+    }
+    assert_eq!(top, [true, true], "the top contains both colors");
+}
+
+#[test]
+fn mirror_of_overlapping_halves_keeps_vertex_colors() {
+    let at = Vec3::new(0.6, 0.0, 0.0);
+    let res = mirror_mesh(&painted_sphere(at), 'x', true, 3).expect("mirror");
+    // Both halves are the painted sphere, so no face may come out plain.
+    let (colored, plain) = check_gradient(&res, at, "-", 1e-4);
+    assert!(colored > 0 && plain == 0);
+    assert!(res.aabb().min.x < -1.5, "the reflected half is there");
+}
+
+#[test]
+fn decimate_keeps_vertex_colors() {
+    let at = Vec3::new(0.0, 0.0, 0.0);
+    let painted = painted_sphere(at);
+    let res = decimate_mesh(&painted, 0.5, None, 3).expect("decimate");
+    assert!(res.faces.len() < painted.faces.len());
+    // A collapse can move a vertex slightly off the sphere; it takes the color of the nearest point
+    // of the original surface, while the gradient here is read at the vertex's own height.
+    let (colored, plain) = check_gradient(&res, at, "-", 0.005);
+    assert!(colored == res.faces.len() && plain == 0);
+}
+
+#[test]
+fn vcolor_validation_errors() {
+    let cube = make_box(1.0, 1.0, 1.0, 1);
+    assert!(op_vcolor(&cube, &VColorParams { axis: 3, ..Default::default() }).is_err());
+    assert!(op_vcolor(&cube, &VColorParams { steps: 1, ..Default::default() }).is_err());
+    assert!(op_vcolor(&cube, &VColorParams { ambient: 1.5, ..Default::default() }).is_err());
+    assert!(op_vcolor(&cube, &VColorParams { ao: -0.1, ..Default::default() }).is_err());
+    assert!(op_vcolor(&cube, &VColorParams { sun: Some(Vec3::ZERO), ..Default::default() }).is_err());
+}
+
+#[test]
+fn vcolor_masks_paint_noise_near_and_cavity() {
+    use schnapps_core::ops::VcBy;
+    let (a, b) = ([0.2, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0]);
+    let sphere = make_sphere(0.2, 32, 16, 1);
+    // Noise: two colours give a deterministic spread between them.
+    let p = VColorParams { by: Some(VcBy::Noise { scale: 0.05, seed: 2 }), colors: vec![a, b], range: (0.3, 0.7), ..Default::default() };
+    let n1 = op_vcolor(&sphere, &p).unwrap();
+    assert_eq!(n1.faces[7].colors, op_vcolor(&sphere, &p).unwrap().faces[7].colors);
+    let greens: Vec<f32> = n1.faces.iter().flat_map(|f| f.colors.iter().map(|c| c[1])).collect();
+    let (lo, hi) = greens.iter().fold((1f32, 0f32), |(l, h), &g| (l.min(g), h.max(g)));
+    assert!(lo < 0.2 && hi > 0.8, "noise spread {lo}..{hi}");
+    // Near: one colour blends over the existing paint, full at `at`, untouched beyond r.
+    let top = Vec3::new(0.0, 0.0, 0.2);
+    let p = VColorParams { by: Some(VcBy::Near { at: top, r: 0.1 }), colors: vec![b], ..Default::default() };
+    let n2 = op_vcolor(&n1, &p).unwrap();
+    for (fi, f) in n2.faces.iter().enumerate() {
+        for (ci, &v) in f.verts.iter().enumerate() {
+            let d = (n2.verts[v] - top).len();
+            if d < 1e-9 {
+                assert_eq!(f.colors[ci], b);
+            } else if d > 0.1 {
+                assert_eq!(f.colors[ci], n1.faces[fi].colors[ci]);
+            }
+        }
+    }
+    // Cavity: a dimple pressed into the sphere is painted, the convex rest is not.
+    let mut dimpled = sphere.clone();
+    let pit = (0..dimpled.verts.len()).max_by(|&x, &y| dimpled.verts[x].x.total_cmp(&dimpled.verts[y].x)).unwrap();
+    dimpled.verts[pit] = dimpled.verts[pit] * 0.8;
+    let p = VColorParams { by: Some(VcBy::Cavity), colors: vec![a, b], range: (0.5, 0.7), ..Default::default() };
+    let c = op_vcolor(&dimpled, &p).unwrap();
+    let corner = |v: usize| c.faces.iter().find_map(|f| f.verts.iter().position(|&x| x == v).map(|i| f.colors[i])).unwrap();
+    assert!(corner(pit)[1] > 0.3, "dimple {:?}", corner(pit));
+    let far = (0..c.verts.len()).min_by(|&x, &y| c.verts[x].x.total_cmp(&c.verts[y].x)).unwrap();
+    assert!(corner(far)[1] < 0.1, "convex {:?}", corner(far));
+    // A mask without colours is refused.
+    assert!(op_vcolor(&sphere, &VColorParams { by: Some(VcBy::Cavity), ..Default::default() }).is_err());
+}

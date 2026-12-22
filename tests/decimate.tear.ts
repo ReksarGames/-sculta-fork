@@ -1,12 +1,12 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "pipe" | "shell" } | { op: "simplify"; ratio: number };
 const paint = "vcolor(low=(1,0,0),high=(0,0,1))";
 const shell = "sphere(1,segs=12) | cut(sphere(0.98,segs=12))";
-const scene = host<ScultaSession, Action, string | null>({
+const scene = host<SchnappsSession, Action, string | null>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.eval(`base = ${shell} | ${paint}`, { strict: true });
     return s;
   },
