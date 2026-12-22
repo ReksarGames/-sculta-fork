@@ -1,6 +1,6 @@
 //! `schnapps check`: one compact text report after an eval, so an agent iterates without images —
 //! exported GLB re-inspected (watertight per node), triangles per part against a budget and a
-//! target, lint counts + worst findings, bbox, and silhouette IoU per view with the region
+//! target, lint counts + worst findings, collisions of `anim()` clips, bbox, and silhouette IoU per view with the region
 //! that misses most (the `look` comparison, numbers only).
 
 use crate::invariants::{LintOptions, LintSeverity, MeshInvariants};
@@ -204,6 +204,20 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
             let msg: String = f.message.chars().take(160).collect::<String>().trim_end_matches([';', ' ']).to_string();
             lines.push(format!("  [{}|{}] {}: {msg}", f.severity.as_str(), f.code, f.part));
         }
+    }
+
+    // Moving parts: what each clip drives into its neighbours.
+    for clip in scene.animations() {
+        let hits = scene.clip_hits(&clip.name).map_err(|e| e.to_string())?;
+        let head = format!("anim '{}' {} s:", clip.name, clip.length());
+        if hits.is_empty() {
+            lines.push(format!("{head} nothing collides"));
+            continue;
+        }
+        lines.push(format!("{head} {} pair(s) collide, deepest first", hits.len()));
+        lines.extend(hits.iter().take(4).map(|h| {
+            format!("  {}<->{}: {:.4} {} deep at {:.2} s, from {:.2} s ({:.4} at rest)", h.a, h.b, h.depth, scene.unit, h.time, h.from, h.rest)
+        }));
     }
 
     // Silhouette IoU per view against the reference, numbers only.

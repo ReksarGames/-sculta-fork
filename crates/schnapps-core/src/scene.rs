@@ -1,7 +1,7 @@
 //! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
-use crate::anim::{Animation, Motion};
+use crate::anim::{Animation, ClipHit, Motion};
 use crate::import::GlbImportWarnings;
 use crate::boolean::{
     boolean_op_certified, tool_nudge_warning, with_tool_nudge_report, BoolOp, OverlapCheck, ToolNudge,
@@ -1907,6 +1907,77 @@ impl Scene {
             pts.iter_mut().for_each(|p| *p = y_up_to_z_up(*p));
         }
         pts
+    }
+
+    /// Pairs of parts that clip `name` drives into each other by more than 0.5 mm beyond their
+    /// modelled overlap, deepest first. Parts that move together are not compared.
+    pub fn clip_hits(&self, name: &str) -> Result<Vec<ClipHit>, SceneError> {
+        use crate::spatial::{aabb_overlap, classify_contact, seated_depth, ContactKind};
+        let clip = self.animation(name)?;
+        let slack = 0.0005 / self.unit.meters_per_unit();
+        let depth = |a: &SceneExportNode<'_>, b: &SceneExportNode<'_>| -> f64 {
+            let (a, b) = (a.world_mesh(), b.world_mesh());
+            if classify_contact(&a, &b, 0.0, None).0 != ContactKind::Intersecting {
+                return 0.0;
+            }
+            seated_depth(&a, &b, f64::INFINITY).unwrap_or_else(|| {
+                let s = aabb_overlap(&a.aabb(), &b.aabb()).size();
+                s.x.min(s.y).min(s.z)
+            })
+        };
+        // Nodes under the same moved part (the nearest one on their path) are rigid to each other.
+        let own = self.motions(clip, 0.0);
+        let rest: Vec<SceneExportNode<'_>> = self.placed_nodes().collect();
+        let movers: Vec<Option<&String>> = rest
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let path = if i < self.parts.len() { self.part_node_path(n.name) } else { n.group.unwrap_or_default().to_string() };
+                own.keys().filter(|k| path == **k || path.strip_prefix(k.as_str()).is_some_and(|r| r.starts_with('/'))).max_by_key(|k| k.len())
+            })
+            .collect();
+        let solid: Vec<usize> = (0..rest.len())
+            .filter(|&i| !is_collider_name(rest[i].name) && !self.consumed_operands.contains(rest[i].name))
+            .collect();
+        // shortcut: 30 poses a second, at most 60: a thin part can jump over a thin one between two
+        // poses. Upgrade to swept volumes if that hides real hits.
+        let steps = (clip.length() * 30.0).ceil().clamp(1.0, 60.0);
+        let mut hits: BTreeMap<(usize, usize), ClipHit> = BTreeMap::new();
+        let mut stage = self.clone();
+        for step in 0..=steps as usize {
+            let t = clip.length() * step as f64 / steps;
+            self.pose_into(&mut stage, clip, t);
+            let nodes: Vec<SceneExportNode<'_>> = stage.placed_nodes().collect();
+            let boxes: Vec<Aabb> = nodes.iter().map(|n| n.trs.transform_aabb(n.mesh.aabb())).collect();
+            for (k, &i) in solid.iter().enumerate() {
+                for &j in &solid[k + 1..] {
+                    if movers[i] == movers[j] || !boxes[i].overlaps(&boxes[j], 0.0) {
+                        continue;
+                    }
+                    let d = depth(&nodes[i], &nodes[j]);
+                    if d <= slack {
+                        continue;
+                    }
+                    let hit = hits.entry((i, j)).or_insert_with(|| ClipHit {
+                        a: rest[i].name.to_string(),
+                        b: rest[j].name.to_string(),
+                        from: f64::INFINITY,
+                        time: t,
+                        depth: 0.0,
+                        rest: depth(&rest[i], &rest[j]),
+                    });
+                    if d > hit.rest + slack {
+                        hit.from = hit.from.min(t);
+                        if d > hit.depth {
+                            (hit.time, hit.depth) = (t, d);
+                        }
+                    }
+                }
+            }
+        }
+        let mut out: Vec<ClipHit> = hits.into_values().filter(|h| h.from.is_finite()).collect();
+        out.sort_by(|a, b| (b.depth - b.rest).total_cmp(&(a.depth - a.rest)));
+        Ok(out)
     }
 
     /// Point the clips at a part's new name.

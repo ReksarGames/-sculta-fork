@@ -45,7 +45,7 @@ pub mod units;
 pub mod uv;
 pub mod uv_policy;
 
-pub use anim::{Animation, Ease, Motion, Track};
+pub use anim::{Animation, ClipHit, Ease, Motion, Track};
 pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};

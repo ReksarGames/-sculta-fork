@@ -195,6 +195,19 @@ impl Animation {
     }
 }
 
+/// Two parts that a clip pushes deeper into each other than they are modelled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipHit {
+    pub a: String,
+    pub b: String,
+    /// Seconds: when it starts, and when it is deepest.
+    pub from: f64,
+    pub time: f64,
+    /// Model units: at `time`, and at rest.
+    pub depth: f64,
+    pub rest: f64,
+}
+
 /// Binary data and its glTF descriptions, shared with the scene writer.
 pub(crate) struct GltfBuffers<'a> {
     pub bin: &'a mut Vec<u8>,

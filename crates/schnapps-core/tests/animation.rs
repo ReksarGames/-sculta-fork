@@ -319,3 +319,39 @@ fn a_still_shows_the_pose_and_a_video_holds_its_camera() {
     assert!(look_video(&s, &o, 0.0, 0.0, |_| Ok(())).unwrap_err().contains("fps must be above 0"));
     assert!(look_video(&s, &o, 1e9, 0.0, |_| Ok(())).unwrap_err().contains("too many"));
 }
+
+#[test]
+fn check_names_the_parts_a_clip_drives_into_each_other() {
+    let block = |x: f64, y: f64, z: f64, at: Vec3| {
+        let mut m = make_box(x, y, z, 1);
+        m.translate(at);
+        m
+    };
+    let mut s = Scene::new();
+    s.set_part("Wall", block(1.0, 1.0, 1.0, Vec3::new(2.0, 0.0, 0.0))).unwrap();
+    s.set_part("Door", block(0.4, 0.4, 0.4, Vec3::new(1.0, 0.0, 0.0))).unwrap();
+    // Modelled 0.05 into the door and stays so while the door slides along it.
+    s.set_part("Rail", block(5.0, 0.2, 0.2, Vec3::new(1.0, -0.25, 0.0))).unwrap();
+    // Sunk into the door and carried by it.
+    s.set_part("Knob", block(0.1, 0.1, 0.1, Vec3::new(0.8, 0.0, 0.0))).unwrap();
+    s.set_part_parent("Knob", "Door").unwrap();
+    let clip = |name: &str, far: f64| {
+        let track = Track::new("Door".to_string(), Motion::Slide(Vec3::X), &[(0.0, 0.0), (0.5, far), (1.0, 0.0)], Ease::Linear).unwrap();
+        Animation { name: name.into(), tracks: vec![track], ..Default::default() }
+    };
+    s.set_animation(clip("bump", 0.5)).unwrap();
+    s.set_animation(clip("near", 0.3)).unwrap();
+
+    // Door front at 1.2 + t meets the wall at 1.5: first pose past it is 10/30 s, deepest at 0.5 s.
+    let hits = s.clip_hits("bump").unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let h = &hits[0];
+    assert_eq!((h.a.as_str(), h.b.as_str(), h.rest), ("Door", "Wall", 0.0));
+    assert!((h.depth - 0.2).abs() < 1e-9 && (h.time - 0.5).abs() < 1e-9 && (h.from - 10.0 / 30.0).abs() < 1e-9, "{h:?}");
+    // At 0.3 the door only touches the wall.
+    assert_eq!(s.clip_hits("near").unwrap(), []);
+
+    let text = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
+    assert!(text.contains("anim 'bump' 1 s: 1 pair(s) collide") && text.contains("Door<->Wall: 0.2000 m deep at 0.50 s, from 0.33 s (0.0000 at rest)"), "{text}");
+    assert!(text.contains("anim 'near' 1 s: nothing collides"), "{text}");
+}

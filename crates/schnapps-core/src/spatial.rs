@@ -855,18 +855,22 @@ pub fn seated_depth(a: &PolyMesh, b: &PolyMesh, seat_tol: f64) -> Option<f64> {
         if probes.len().saturating_mul(dst.len()) > 50_000_000 {
             return None;
         }
+        // Deepest first: the first vertex that is inside settles it, so few need the costly inside test.
         let bvh = SpatialBvh::build(dst);
-        for p in probes {
-            if !point_inside_tris(dst, p) {
-                continue;
-            }
-            let Some(ti) = bvh.nearest_tri(dst, p) else { continue };
-            let t = &dst[ti];
-            let d = (closest_pt_on_tri(p, t.v[0], t.v[1], t.v[2]) - p).len();
+        let mut by_depth: Vec<(f64, Vec3)> = probes
+            .into_iter()
+            .filter_map(|p| {
+                let t = &dst[bvh.nearest_tri(dst, p)?];
+                Some(((closest_pt_on_tri(p, t.v[0], t.v[1], t.v[2]) - p).len(), p))
+            })
+            .filter(|&(d, _)| d > deepest)
+            .collect();
+        by_depth.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if let Some(&(d, _)) = by_depth.iter().find(|&&(_, p)| point_inside_tris(dst, p)) {
             if d > seat_tol {
                 return None;
             }
-            deepest = deepest.max(d);
+            deepest = d;
         }
     }
     if deepest > 0.0 {
