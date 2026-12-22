@@ -76,6 +76,42 @@ anim("open") | turn("door", "-x", [(0,0),(1,170)])
 }
 
 #[test]
+fn check_sees_fast_thin_and_modelled_in_collisions() {
+    let wall = "Wall = box(0.2, 0.2, 0.002, at=(0, 0, 0.1))\n";
+    let pin = "Pin = box(0.02, 0.02, 0.002) | pivot(\"center\")\n";
+    let block = "Block = box(0.1, 0.1, 0.1)\n";
+    for (parts, moves, want) in [
+        // A 2 mm pin through a 2 mm wall, slow and fast.
+        ([wall, pin], r#"slide("Pin", z, [(0,0),(3,0.31)])"#, "Pin<->Wall: 0.0010 m deep at 0.9"),
+        ([wall, pin], r#"slide("Pin", z, [(0,0),(0.3,0.31)])"#, "Pin<->Wall: 0.0010 m deep at 0.1"),
+        // A wall thinner than twice the 0.5 mm limit.
+        (["Wall = box(0.2, 0.2, 0.0006, at=(0, 0, 0.1))\n", pin], r#"slide("Pin", z, [(0,0),(0.3,0.31)])"#, "Pin<->Wall: 0.0003 m deep"),
+        // A cube that jumps over the wall within 0.02 s of a clip of 1 s.
+        ([wall, "Pin = box(0.02, 0.02, 0.02)\n"], r#"slide("Pin", z, [(0.4,0),(0.42,0.4),(1,0.4)])"#, "Pin<->Wall: 0.0010 m deep at 0.4"),
+        // A thin blade that turns 180 degrees through a thin post, no corner of either in the other.
+        (["Post = box(0.004, 0.004, 0.1, at=(0.1, 0, 0))\n", "Blade = box(0.004, 0.12, 0.01, at=(0, 0.06, 0)) | pivot((0,0,0))\n"],
+            r#"turn("Blade", "-z", [(0,0),(1.02,0),(1.32,180),(3,180)])"#, "Blade<->Post: 0.0019 m deep at 1.17 s"),
+        // Modelled 2.5 mm into a rail and dragged along it; deeper; pulled straight out; turning in place.
+        (["Rail = box(0.02, 0.4, 0.02)\n", "Post = box(0.01, 0.01, 0.04, at=(0, 0, 0.0275))\n"], r#"slide("Post", y, [(0,0),(1,0.03)])"#,
+            "Post<->Rail: modelled 0.0025 m into each other and dragged 0.0300 along by 1.00 s"),
+        ([block, "Post = box(0.01, 0.01, 0.04, at=(0, 0, 0.0675))\n"], r#"slide("Post", "-z", [(0,0),(1,0.01)])"#,
+            "Block<->Post: modelled 0.0025 m into each other, 0.0125 deep at 1.00 s"),
+        ([block, "Post = box(0.01, 0.01, 0.04, at=(0, 0, 0.0675))\n"], r#"slide("Post", z, [(0,0),(1,0.01)])"#, "nothing collides"),
+        ([block, "Shaft = cyl(0.01, 0.1, at=(0, 0, 0.08)) | pivot((0,0,0))\n"], r#"turn("Shaft", z, [(0,0),(1,720)])"#, "nothing collides"),
+        // Bars of one profile meet edge on edge.
+        ([block, "Bar = box(0.1, 0.1, 0.1, at=(0.15, 0, 0))\n"], r#"slide("Bar", "-x", [(0,0),(1,0.07)])"#, "Bar<->Block: 0.0"),
+        // An 8 mm pin 0.04 mm into the wall of its 9 mm hole.
+        (["Eye = cyl(0.0085, 0.0144, axis=x, segs=20) | cut(cyl(0.0045, 0.04, axis=x, segs=14))\n", "Pin = cyl(0.004, 0.036, axis=x, segs=12)\n"],
+            r#"slide("Eye", y, [(0,0),(1,0.00054)])"#, "nothing collides"),
+    ] {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &format!("{}{}anim(\"a\") | {moves}", parts[0], parts[1])).unwrap();
+        let report = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
+        assert!(report.contains(want), "{moves}\n{report}");
+    }
+}
+
+#[test]
 fn a_clip_named_loop_loops_and_no_clip_is_renamed() {
     let (s, text) = run(r#"
 anim("fan-loop") | turn("Lid", z, [(0,0),(1,360)])

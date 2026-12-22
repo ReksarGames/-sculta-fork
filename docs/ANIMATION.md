@@ -67,14 +67,21 @@ schnapps look --anim open --frames frames/ box.schnapps
 
 ### Collisions
 
-`schnapps check` plays every clip and names the parts that get deeper into each other than they are modelled:
+`schnapps check` plays every clip and names the parts that get deeper into each other than they are modelled, or are dragged through each other as deep as they are modelled:
 
 ```
-anim 'open' 1.5 s: 1 pair(s) collide, deepest first
-  Body<->Lid: 0.0126 m deep at 0.70 s, from 0.40 s (0.0000 at rest)
+anim 'open' 1.5 s: 3 pair(s) collide, deepest first
+  Body<->Lid: 0.0126 m deep at 0.70 s, from 0.40 s
+  Body<->Hook: modelled 0.0030 m into each other, 0.0052 deep at 0.90 s, deeper from 0.55 s
+  Body<->Rail: modelled 0.0025 m into each other and dragged 0.0300 along by 1.00 s
 ```
 
-It samples 30 poses a second, at most 60 a clip, and ignores anything under 0.5 mm. Parts that move together, colliders and consumed operands are not compared.
+- **Step.** A pair that can touch is looked at again and again until nothing that can touch moves more than 1 mm between two looks, or a third of the wall if that is less. A fast part cannot jump over a thin one. The wall is the mean one, `2 * volume / area`.
+- **Limit.** 0.5 mm deeper than at rest, or a third of the wall if that is less.
+- **Depth** is measured to the nearest surface, so it is at most half of a wall that a part goes through.
+- **Rest overlap.** A pair modelled into each other is reported when it gets deeper, or moves along further than it is deep. Pulling it straight out or turning it in place is fine.
+- A pair gets at most 4000 looks. If that is not enough, the report says `not every step was checked`, names the pair and gives the movement between two looks.
+- Parent and child are compared too. Parts that move together, colliders and consumed operands are not. Every clip is played alone from the rest pose.
 
 ## Stage 2: skinned hands and bodies
 
@@ -86,7 +93,6 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 
 | Date | Needed | Now | Workaround |
 |---|---|---|---|
-| 2026-12-22 | A thin part passing through another thin one between two sampled poses | `check` can miss it | Look at the video of that moment |
 | 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part, or give the moving copies a `group=` and move that |
 | 2026-12-22 | Marks inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json` |
 | 2026-12-22 | Clips of a file read by `load_scene()` | Dropped with a warning, as before | Write the clip in the script |

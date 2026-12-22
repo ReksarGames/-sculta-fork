@@ -512,18 +512,33 @@ fn check_names_the_parts_a_clip_drives_into_each_other() {
     s.set_animation(clip("bump", 0.5)).unwrap();
     s.set_animation(clip("near", 0.3)).unwrap();
 
-    // Door front at 1.2 + t meets the wall at 1.5: first pose past it is 10/30 s, deepest at 0.5 s.
-    let hits = s.clip_hits("bump").unwrap();
-    assert_eq!(hits.len(), 1, "{hits:?}");
-    let h = &hits[0];
-    assert_eq!((h.a.as_str(), h.b.as_str(), h.rest), ("Door", "Wall", 0.0));
-    assert!((h.depth - 0.2).abs() < 1e-9 && (h.time - 0.5).abs() < 1e-9 && (h.from - 10.0 / 30.0).abs() < 1e-9, "{h:?}");
+    // Door front at 1.2 + t meets the wall at 1.5 and is deepest at 0.5 s.
+    let hits = s.clip_hits("bump").unwrap().hits;
+    let names: Vec<_> = hits.iter().map(|h| (h.a.as_str(), h.b.as_str(), h.drag.is_some())).collect();
+    assert_eq!(names, [("Door", "Wall", false), ("Door", "Rail", true)], "{hits:?}");
+    let (h, rail) = (&hits[0], &hits[1]);
+    assert!(h.rest == 0.0 && (h.depth - 0.2).abs() < 1e-9 && (h.time - 0.5).abs() < 1e-9, "{h:?}");
+    assert!(h.from > 0.3 && h.from < 0.302, "{h:?}");
+    assert!((rail.rest - 0.05).abs() < 1e-9 && (rail.drag.unwrap() - 0.5).abs() < 1e-9 && rail.time == 0.5, "{rail:?}");
     // At 0.3 the door only touches the wall.
-    assert_eq!(s.clip_hits("near").unwrap(), []);
+    let near = s.clip_hits("near").unwrap();
+    assert!(near.hits.iter().all(|h| h.b == "Rail") && near.coarse.is_empty(), "{near:?}");
 
     let text = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
-    assert!(text.contains("anim 'bump' 1 s: 1 pair(s) collide") && text.contains("Door<->Wall: 0.2000 m deep at 0.50 s, from 0.33 s (0.0000 at rest)"), "{text}");
-    assert!(text.contains("anim 'near' 1 s: nothing collides"), "{text}");
+    assert!(text.contains("anim 'bump' 1 s: 2 pair(s) collide") && text.contains("Door<->Wall: 0.2000 m deep at 0.50 s, from 0.30 s"), "{text}");
+    assert!(text.contains("Door<->Rail: modelled 0.0500 m into each other and dragged 0.3000 along by 0.50 s"), "{text}");
+}
+
+#[test]
+fn a_clip_too_long_to_check_at_every_step_says_so() {
+    let mut s = Scene::new();
+    s.set_part("Floor", block([1.0, 5000.0, 1.0], [0.0, 0.0, 0.0])).unwrap();
+    s.set_part("Cart", block([1.0, 1.0, 1.0], [0.0, 0.0, 1.0])).unwrap();
+    s.set_animation(Animation { name: "ride".into(), tracks: vec![slide("Cart", Vec3::Y, &[(0.0, 0.0), (1.0, 1000.0)])], ..Default::default() }).unwrap();
+    let found = s.clip_hits("ride").unwrap();
+    assert!(found.hits.is_empty() && found.coarse[0].2 > 0.001 && found.coarse[0].2 < 1.0, "{found:?}");
+    let text = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
+    assert!(text.contains("no collision found, but not every step was checked") && text.contains("Cart<->Floor: moves too far"), "{text}");
 }
 
 #[test]

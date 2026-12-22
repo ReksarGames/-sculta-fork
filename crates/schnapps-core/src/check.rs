@@ -208,15 +208,21 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
 
     // Moving parts: what each clip drives into its neighbours.
     for clip in scene.animations() {
-        let hits = scene.clip_hits(&clip.name).map_err(|e| e.to_string())?;
+        let found = scene.clip_hits(&clip.name).map_err(|e| e.to_string())?;
         let head = format!("anim '{}' {} s:", clip.name, clip.length());
-        if hits.is_empty() {
-            lines.push(format!("{head} nothing collides"));
-            continue;
-        }
-        lines.push(format!("{head} {} pair(s) collide, deepest first", hits.len()));
-        lines.extend(hits.iter().take(4).map(|h| {
-            format!("  {}<->{}: {:.4} {} deep at {:.2} s, from {:.2} s ({:.4} at rest)", h.a, h.b, h.depth, scene.unit, h.time, h.from, h.rest)
+        let unit = scene.unit;
+        lines.push(match (found.hits.len(), found.coarse.len()) {
+            (0, 0) => format!("{head} nothing collides"),
+            (0, _) => format!("{head} no collision found, but not every step was checked"),
+            (n, _) => format!("{head} {n} pair(s) collide, deepest first"),
+        });
+        lines.extend(found.hits.iter().take(4).map(|h| match h.drag {
+            None if h.rest > 0.0 => format!("  {}<->{}: modelled {:.4} {unit} into each other, {:.4} deep at {:.2} s, deeper from {:.2} s", h.a, h.b, h.rest, h.depth, h.time, h.from),
+            None => format!("  {}<->{}: {:.4} {unit} deep at {:.2} s, from {:.2} s", h.a, h.b, h.depth, h.time, h.from),
+            Some(d) => format!("  {}<->{}: modelled {:.4} {unit} into each other and dragged {d:.4} along by {:.2} s", h.a, h.b, h.rest, h.time),
+        }));
+        lines.extend(found.coarse.iter().take(4).map(|(a, b, gap)| {
+            format!("  {a}<->{b}: moves too far to check every step, looked at every {gap:.4} {unit} only; split the clip or look at a video")
         }));
     }
 

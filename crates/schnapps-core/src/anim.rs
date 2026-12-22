@@ -12,6 +12,8 @@ const MAX_TURN_STEP: f64 = 120.0;
 /// Largest step, in degrees, while several turns of one part run at once: between two keys a player
 /// turns about one axis, which only comes close to turns about two.
 const BLEND_STEP: f64 = 5.0;
+/// Largest turn, in degrees, between two moments that [`Animation::moments`] returns.
+const CHECK_TURN: f64 = 10.0;
 const MAX_KEYS: usize = 100_000;
 /// Name ending of a clip that Godot's importer loops (it ignores `extras`) and drops.
 pub const LOOP_SUFFIX: &str = "-loop";
@@ -189,6 +191,21 @@ impl Animation {
         }
     }
 
+    /// Moments to check: every key, and more where parts turn fast, so that a part moves almost
+    /// straight from one to the next.
+    pub(crate) fn moments(&self) -> Vec<f64> {
+        let mut keys: Vec<f64> = self.tracks.iter().flat_map(|t| t.keys.iter().map(|k| k.0)).chain([0.0, self.length()]).collect();
+        keys.sort_by(f64::total_cmp);
+        keys.dedup();
+        let mut out = vec![0.0];
+        for w in keys.windows(2) {
+            let turned: f64 = self.tracks.iter().filter(|t| t.turns()).map(|t| (t.value(w[1]) - t.value(w[0])).abs()).sum();
+            let steps = (turned / CHECK_TURN).ceil().max(1.0);
+            out.extend((1..=steps as usize).map(|s| if s as f64 == steps { w[1] } else { w[0] + (w[1] - w[0]) * s as f64 / steps }));
+        }
+        out
+    }
+
     /// One line for the eval report.
     pub fn summary(&self) -> String {
         let moves = self.tracks.iter().map(|t| match t.motion {
@@ -239,17 +256,29 @@ fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [w.x, w.y, w.z, a[3] * b[3] - u.dot(v)]
 }
 
-/// Two parts that a clip pushes deeper into each other than they are modelled.
+/// Two parts that a clip pushes deeper into each other than they are modelled, or drags through
+/// each other as deep as they are modelled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipHit {
     pub a: String,
     pub b: String,
-    /// Seconds: when it starts, and when it is deepest.
+    /// Seconds: when it starts, and when it is deepest (dragged furthest).
     pub from: f64,
     pub time: f64,
     /// Model units: at `time`, and at rest.
     pub depth: f64,
     pub rest: f64,
+    /// Model units: how far they are dragged, if they get no deeper than at rest.
+    pub drag: Option<f64>,
+}
+
+/// What [`crate::Scene::clip_hits`] found.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ClipHits {
+    /// Collisions, deepest first, then dragged pairs.
+    pub hits: Vec<ClipHit>,
+    /// Pairs that move too far to look at every step, with the movement between two looks.
+    pub coarse: Vec<(String, String, f64)>,
 }
 
 /// Binary data and its glTF descriptions, shared with the scene writer.

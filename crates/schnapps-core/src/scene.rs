@@ -1,7 +1,7 @@
 //! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
-use crate::anim::{Animation, ClipHit, Motion};
+use crate::anim::{Animation, ClipHit, ClipHits, Motion};
 use crate::import::GlbImportWarnings;
 use crate::boolean::{
     boolean_op_certified, tool_nudge_warning, with_tool_nudge_report, BoolOp, OverlapCheck, ToolNudge,
@@ -20,7 +20,7 @@ use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
 use crate::units::Unit;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
@@ -1921,74 +1921,109 @@ impl Scene {
         pts
     }
 
-    /// Pairs of parts that clip `name` drives into each other by more than 0.5 mm beyond their
-    /// modelled overlap, deepest first. Parts that move together are not compared.
-    pub fn clip_hits(&self, name: &str) -> Result<Vec<ClipHit>, SceneError> {
-        use crate::spatial::{aabb_overlap, classify_contact, seated_depth, ContactKind};
+    /// Pairs of parts that clip `name` drives into each other deeper than modelled, or drags through
+    /// each other as deep as modelled. Depths count from 0.5 mm, or a third of the wall of a thinner
+    /// part. Parts that move together are not compared.
+    ///
+    /// The clip is halved in time until no surface that can touch another one moves more than 1 mm
+    /// (a third of a thinner wall) between two looks, so a fast part cannot jump over a thin one.
+    pub fn clip_hits(&self, name: &str) -> Result<ClipHits, SceneError> {
+        use crate::spatial::{aabb_overlap, seen_from, Pose, Solid};
+        /// Most looks at one pair.
+        const MAX_LOOKS: usize = 4000;
         let clip = self.animation(name)?;
         let slack = 0.0005 / self.unit.meters_per_unit();
-        let depth = |a: &SceneExportNode<'_>, b: &SceneExportNode<'_>| -> f64 {
-            let (a, b) = (a.world_mesh(), b.world_mesh());
-            if classify_contact(&a, &b, 0.0, None).0 != ContactKind::Intersecting {
-                return 0.0;
-            }
-            seated_depth(&a, &b, f64::INFINITY).unwrap_or_else(|| {
-                let s = aabb_overlap(&a.aabb(), &b.aabb()).size();
-                s.x.min(s.y).min(s.z)
-            })
-        };
         // Nodes under the same moved part (the nearest one on their path) are rigid to each other.
-        let own = self.motions(clip, 0.0);
-        let rest: Vec<SceneExportNode<'_>> = self.placed_nodes().collect();
-        let movers: Vec<Option<&String>> = rest
-            .iter()
+        let movers: Vec<String> = self.motions(clip, 0.0).into_keys().collect();
+        let nodes: Vec<(&str, Option<usize>, Solid)> = self
+            .placed_nodes()
             .enumerate()
+            .filter(|(_, n)| !is_collider_name(n.name) && !self.consumed_operands.contains(n.name))
             .map(|(i, n)| {
                 let path = if i < self.parts.len() { self.node_path(n.name) } else { n.group.unwrap_or_default().to_string() };
-                own.keys().filter(|k| is_under(&path, k)).max_by_key(|k| k.len())
+                let mover = (0..movers.len()).filter(|&m| is_under(&path, &movers[m])).max_by_key(|&m| movers[m].len());
+                (n.name, mover, Solid::new(&n.world_mesh()))
             })
             .collect();
-        let solid: Vec<usize> = (0..rest.len())
-            .filter(|&i| !is_collider_name(rest[i].name) && !self.consumed_operands.contains(rest[i].name))
-            .collect();
-        // shortcut: 30 poses a second, at most 60: a thin part can jump over a thin one between two
-        // poses. Upgrade to swept volumes if that hides real hits.
-        let steps = (clip.length() * 30.0).ceil().clamp(1.0, 60.0);
-        let mut hits: BTreeMap<(usize, usize), ClipHit> = BTreeMap::new();
-        let mut stage = self.clone();
-        for step in 0..=steps as usize {
-            let t = clip.length() * step as f64 / steps;
-            self.pose_into(&mut stage, clip, t);
-            let nodes: Vec<SceneExportNode<'_>> = stage.placed_nodes().collect();
-            let boxes: Vec<Aabb> = nodes.iter().map(|n| n.trs.transform_aabb(n.mesh.aabb())).collect();
-            for (k, &i) in solid.iter().enumerate() {
-                for &j in &solid[k + 1..] {
-                    if movers[i] == movers[j] || !boxes[i].overlaps(&boxes[j], 0.0) {
-                        continue;
-                    }
-                    let d = depth(&nodes[i], &nodes[j]);
-                    if d <= slack {
-                        continue;
-                    }
-                    let hit = hits.entry((i, j)).or_insert_with(|| ClipHit {
-                        a: rest[i].name.to_string(),
-                        b: rest[j].name.to_string(),
-                        from: f64::INFINITY,
-                        time: t,
-                        depth: 0.0,
-                        rest: depth(&rest[i], &rest[j]),
-                    });
-                    if d > hit.rest + slack {
+        let still = (Trs::IDENTITY.rotation_mat3(), Vec3::ZERO);
+        let mut seen: HashMap<u64, Vec<Pose>> = HashMap::new();
+        // Pose of node `b` as node `a` sees it at `t`.
+        let mut pose = |a: Option<usize>, b: Option<usize>, t: f64| -> Pose {
+            let all = seen.entry(t.to_bits()).or_insert_with(|| {
+                let own = self.motions(clip, t);
+                let world = movers.iter().map(|m| carried(&own, m).unwrap_or(Trs::IDENTITY));
+                world.map(|w| (w.rotation_mat3(), Vec3::from_array(w.translation))).collect()
+            });
+            let of = |m: Option<usize>| m.map_or(still, |m| all[m]);
+            seen_from(&of(a), &of(b))
+        };
+        let moments = clip.moments();
+        let mut out = ClipHits::default();
+        for (i, (name_a, mover_a, a)) in nodes.iter().enumerate() {
+            for (name_b, mover_b, b) in &nodes[i + 1..] {
+                if mover_a == mover_b {
+                    continue;
+                }
+                let wall = a.wall.min(b.wall);
+                let (limit, step) = (slack.min(wall / 3.0), (2.0 * slack).min(wall / 3.0));
+                let rest = if a.bb.overlaps(&b.bb, 0.0) { a.depth(b, &still, 0.5 * limit, true) } else { 0.0 };
+                let middle = aabb_overlap(&a.bb, &b.bb).center();
+                let new = |drag| ClipHit { a: name_a.to_string(), b: name_b.to_string(), from: f64::INFINITY, time: 0.0, depth: 0.0, rest, drag };
+                let (mut hit, mut dragged) = (new(None), new(Some(0.0)));
+                let mut look = |t: f64, pose: &Pose| {
+                    let depth = a.depth(b, pose, 0.5 * limit, rest > 0.0);
+                    if depth > rest + limit {
                         hit.from = hit.from.min(t);
-                        if d > hit.depth {
-                            (hit.time, hit.depth) = (t, d);
+                        if depth > hit.depth {
+                            (hit.time, hit.depth) = (t, depth);
                         }
                     }
+                    // Pulled straight out, a pair is half free before it has moved by its own depth.
+                    let moved = (middle.mul_mat3(&pose.0) + pose.1 - middle).len();
+                    if rest > limit && depth > 0.5 * rest && moved > rest + limit {
+                        dragged.from = dragged.from.min(t);
+                        if dragged.drag.is_none_or(|d| moved > d) {
+                            (dragged.time, dragged.depth, dragged.drag) = (t, depth, Some(moved));
+                        }
+                    }
+                };
+                look(0.0, &pose(*mover_a, *mover_b, 0.0));
+                let mut spans: VecDeque<(f64, f64, bool)> = moments.windows(2).map(|w| (w[0], w[1], true)).collect();
+                let (mut looks, mut last, mut gap) = (0, 0.0, 0.0_f64);
+                while let Some((t0, t1, whole)) = spans.pop_front() {
+                    let t = 0.5 * (t0 + t1);
+                    let [p0, mid, p1] = [t0, t, t1].map(|t| pose(*mover_a, *mover_b, t));
+                    let reach = a.reach(b, &mid, [&p0, &p1]);
+                    if reach == 0.0 {
+                        continue;
+                    }
+                    if looks >= MAX_LOOKS {
+                        gap = gap.max(2.0 * reach);
+                        continue;
+                    }
+                    if whole {
+                        // Turning points lie on the moments themselves.
+                        if t0 != last {
+                            look(t0, &p0);
+                        }
+                        look(t1, &p1);
+                        last = t1;
+                        looks += 2;
+                    }
+                    look(t, &mid);
+                    looks += 1;
+                    if reach > step {
+                        spans.extend([(t0, t, false), (t, t1, false)]);
+                    }
+                }
+                out.hits.extend([hit, dragged].into_iter().find(|h| h.from.is_finite()));
+                if gap > step {
+                    out.coarse.push((name_a.to_string(), name_b.to_string(), gap));
                 }
             }
         }
-        let mut out: Vec<ClipHit> = hits.into_values().filter(|h| h.from.is_finite()).collect();
-        out.sort_by(|a, b| (b.depth - b.rest).total_cmp(&(a.depth - a.rest)));
+        out.hits.sort_by(|a, b| a.drag.is_some().cmp(&b.drag.is_some()).then((b.depth - b.rest).total_cmp(&(a.depth - a.rest))));
+        out.coarse.sort_by(|a, b| b.2.total_cmp(&a.2));
         Ok(out)
     }
 

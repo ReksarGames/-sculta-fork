@@ -881,6 +881,171 @@ pub fn seated_depth(a: &PolyMesh, b: &PolyMesh, seat_tol: f64) -> Option<f64> {
     (slab <= seat_tol).then_some(slab)
 }
 
+/// Rotation, then shift: the pose of a rigid part.
+pub(crate) type Pose = ([[f64; 3]; 3], Vec3);
+
+/// The pose `b` as `a` sees it.
+pub(crate) fn seen_from(a: &Pose, b: &Pose) -> Pose {
+    let back = transposed(&a.0);
+    (crate::instancing::mat3_mul(&back, &b.0), (b.1 - a.1).mul_mat3(&back))
+}
+
+fn transposed(m: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    [0, 1, 2].map(|i| [m[0][i], m[1][i], m[2][i]])
+}
+
+fn placed(p: Vec3, pose: &Pose) -> Vec3 {
+    p.mul_mat3(&pose.0) + pose.1
+}
+
+/// A rigid part prepared for many queries against other parts in other poses.
+pub(crate) struct Solid {
+    verts: Vec<Vec3>,
+    edges: Vec<(usize, usize)>,
+    corners: Vec<[usize; 3]>,
+    tris: Vec<FastTri>,
+    bvh: SpatialBvh,
+    pub bb: Aabb,
+    /// Mean wall: exact for a thin sheet, a third of the size of a cube.
+    pub wall: f64,
+}
+
+impl Solid {
+    pub fn new(mesh: &PolyMesh) -> Self {
+        let mut edges: Vec<(usize, usize)> = mesh
+            .faces
+            .iter()
+            .flat_map(|f| f.verts.iter().zip(f.verts.iter().cycle().skip(1)).map(|(&a, &b)| (a.min(b), a.max(b))))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let corners: Vec<[usize; 3]> = (0..mesh.faces.len()).flat_map(|f| mesh.triangulate_face(f)).collect();
+        let tris = mesh_tris(mesh);
+        let (volume, area) = tris.iter().fold((0.0, 0.0), |(v, s), FastTri { v: [a, b, c], .. }| {
+            (v + a.dot(b.cross(*c)) / 6.0, s + (*b - *a).cross(*c - *a).len() / 2.0)
+        });
+        Self { verts: mesh.verts.clone(), edges, corners, bvh: SpatialBvh::build(&tris), tris, bb: mesh.aabb(), wall: 2.0 * volume.abs() / area }
+    }
+
+    /// Whether `other` can touch this part during a time step: 0 if not, else how far the parts of
+    /// it that can touch move at most in half the step. `mid` and `ends` are its poses halfway and
+    /// at both ends, as seen from this part.
+    pub fn reach(&self, other: &Self, mid: &Pose, ends: [&Pose; 2]) -> f64 {
+        // The path is a little longer than the straight line, which the poses give.
+        let moved = |v: Vec3| {
+            let p = placed(v, mid);
+            (p, 1.02 * ends.map(|e| (placed(v, e) - p).len()).into_iter().fold(0.0, f64::max))
+        };
+        let (mut bb, mut far) = (Aabb::empty(), 0.0_f64);
+        for i in 0..8 {
+            let pick = |bit: usize, a: f64, b: f64| if i & bit == 0 { a } else { b };
+            let (a, b) = (other.bb.min, other.bb.max);
+            let (p, r) = moved(Vec3::new(pick(1, a.x, b.x), pick(2, a.y, b.y), pick(4, a.z, b.z)));
+            bb.include(p);
+            far = far.max(r);
+        }
+        if aabb_dist_sq(&bb, &self.bb) >= far * far {
+            return 0.0;
+        }
+        let verts: Vec<(Vec3, f64)> = other.verts.iter().map(|&v| moved(v)).collect();
+        let mut out = 0.0_f64;
+        for t in &other.corners {
+            let [(a, ra), (b, rb), (c, rc)] = t.map(|i| verts[i]);
+            let r = ra.max(rb).max(rc);
+            let tri = FastTri { v: [a, b, c], aabb: Aabb { min: a.min(b).min(c), max: a.max(b).max(c) } };
+            if r > out && aabb_dist_sq(&tri.aabb, &self.bb) < r * r {
+                let mut best = (r * r, Vec3::ZERO, Vec3::ZERO);
+                self.bvh.closest_to_tri(&self.tris, &tri, &mut best);
+                if best.0 < r * r {
+                    out = r;
+                }
+            }
+        }
+        out
+    }
+
+    /// How deep the two parts are in each other: the largest distance to the nearest surface of the
+    /// other part, over the corners, edges and faces inside it. Depths under `floor` count as 0.
+    /// `nested`: also look where no edge crosses a surface, as with a pin buried in a block.
+    pub fn depth(&self, other: &Self, pose: &Pose, floor: f64, nested: bool) -> f64 {
+        let back = seen_from(pose, &([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], Vec3::ZERO));
+        let (mut deepest, mut cuts) = (0.0, Vec::new());
+        for (dst, src, pose) in [(self, other, pose), (other, self, &back)] {
+            let mut look = |p: Vec3| {
+                if dst.contains(p) {
+                    if let Some(t) = dst.bvh.nearest_tri(&dst.tris, p).map(|i| dst.tris[i].v) {
+                        deepest = f64::max(deepest, (closest_pt_on_tri(p, t[0], t[1], t[2]) - p).len());
+                    }
+                }
+            };
+            let verts: Vec<Vec3> = src.verts.iter().map(|&v| placed(v, pose)).collect();
+            // Ends of the edges that cross a surface, and the edges that do not.
+            let (mut near, mut whole) = (vec![nested; verts.len()], Vec::new());
+            for &(i, j) in &src.edges {
+                let (p, q) = (verts[i], verts[j]);
+                let bb = Aabb { min: p.min(q), max: p.max(q) };
+                if !dst.bb.overlaps(&bb, 0.0) {
+                    continue;
+                }
+                let (len, dir) = ((q - p).len(), (q - p).normalized());
+                cuts.clear();
+                dst.bvh.0.for_each_aabb_overlap(&bb, 0.0, |leaf| {
+                    cuts.extend(leaf.iter().filter_map(|&t| dst.crossing(t, p, dir)).map(|(t, _)| t).filter(|t| *t < len));
+                });
+                if cuts.is_empty() {
+                    whole.push((i, j));
+                    continue;
+                }
+                (near[i], near[j]) = (true, true);
+                cuts.extend([0.0, len]);
+                cuts.sort_by(f64::total_cmp);
+                cuts.windows(2).for_each(|w| look(p + dir * (0.5 * (w[0] + w[1]))));
+            }
+            // Whatever else is inside hangs on them by edges that cross nothing.
+            let mut inside: Vec<bool> = near.iter().zip(&verts).map(|(n, p)| *n && dst.contains(*p)).collect();
+            let mut grown = true;
+            while std::mem::take(&mut grown) {
+                for &(i, j) in &whole {
+                    if inside[i] != inside[j] {
+                        (inside[i], inside[j], grown) = (true, true, true);
+                    }
+                }
+            }
+            verts.iter().zip(&inside).filter(|(_, i)| **i).for_each(|(p, _)| look(*p));
+            // Parts of one profile meet edge on edge: only their faces are inside then.
+            for t in src.corners.iter().filter(|t| t.iter().any(|&i| near[i] || inside[i])) {
+                look((verts[t[0]] + verts[t[1]] + verts[t[2]]) * (1.0 / 3.0));
+            }
+        }
+        if deepest < floor { 0.0 } else { deepest }
+    }
+
+    /// Winding number by signed crossings, so overlapping shells of one part count as solid.
+    fn contains(&self, p: Vec3) -> bool {
+        // No modelled edge or face is likely to line up with this direction.
+        const DIR: Vec3 = Vec3::new(0.539_167_22, 0.267_262_90, 0.798_667_17);
+        let (mut winding, mut endless) = (0, f64::INFINITY);
+        if self.bb.overlaps(&Aabb { min: p, max: p }, 0.0) {
+            self.bvh.0.traverse_ray_ordered(p, DIR, 1e-9, &mut endless, |leaf, _| {
+                winding += leaf.iter().filter_map(|&t| self.crossing(t, p, DIR)).map(|(_, side)| side).sum::<i32>();
+            });
+        }
+        winding != 0
+    }
+
+    /// Where the line from `o` along unit `dir` crosses a triangle ahead: the distance, and 1 on the
+    /// way out of the part or -1 on the way in (Moller-Trumbore).
+    fn crossing(&self, tri: u32, o: Vec3, dir: Vec3) -> Option<(f64, i32)> {
+        let [a, b, c] = self.tris[tri as usize].v;
+        let (e1, e2, s) = (b - a, c - a, o - a);
+        let p = dir.cross(e2);
+        let det = e1.dot(p);
+        let (u, q) = (s.dot(p) / det, s.cross(e1));
+        let (v, t) = (dir.dot(q) / det, e2.dot(q) / det);
+        (det.abs() > 1e-18 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0).then_some((t, if det < 0.0 { 1 } else { -1 }))
+    }
+}
+
 /// Exact 2D horizontal cross-section query at elevation `Z = z`.
 pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
     // Use exact half-open [z, +inf) vertex classification so horizontal faces at exact z
