@@ -1241,7 +1241,7 @@ pub fn write_scene_glb_bytes_with_options(
     unit: Unit,
     opts: crate::instancing::GlbSceneOptions,
 ) -> Result<Vec<u8>, String> {
-    write_grouped_scene_glb(nodes, unit, opts, &Default::default())
+    write_grouped_scene_glb(nodes, unit, opts, &Default::default(), &[])
 }
 
 pub(crate) fn write_grouped_scene_glb(
@@ -1249,6 +1249,7 @@ pub(crate) fn write_grouped_scene_glb(
     unit: Unit,
     opts: crate::instancing::GlbSceneOptions,
     frames: &std::collections::BTreeMap<&str, crate::instancing::Trs>,
+    clips: &[crate::anim::Animation],
 ) -> Result<Vec<u8>, String> {
     use crate::instancing::{
         choose_scene_pack_strategy, deduplicate_scene_nodes, partition_spatial_cells,
@@ -1522,7 +1523,8 @@ pub(crate) fn write_grouped_scene_glb(
          gltf_nodes: &mut Vec<serde_json::Value>,
          root_nodes: &mut Vec<usize>,
          group_map: &mut HashMap<String, usize>,
-         children_map: &mut BTreeMap<usize, Vec<usize>>| {
+         children_map: &mut BTreeMap<usize, Vec<usize>>|
+         -> usize {
             // A mesh node whose own path is a frame (a part with mesh children) is also that group's
             // node: fill a placeholder its children created first, or register it for later children.
             let name = node_obj["name"].as_str().unwrap_or_default();
@@ -1532,7 +1534,7 @@ pub(crate) fn write_grouped_scene_glb(
                 if let Some(&idx) = group_map.get(&path) {
                     if gltf_nodes[idx].get("mesh").is_none() {
                         gltf_nodes[idx] = node_obj;
-                        return;
+                        return idx;
                     }
                 }
             }
@@ -1548,6 +1550,7 @@ pub(crate) fn write_grouped_scene_glb(
             } else {
                 root_nodes.push(node_idx);
             }
+            node_idx
         };
 
     let emit_trs_node =
@@ -1579,6 +1582,8 @@ pub(crate) fn write_grouped_scene_glb(
         };
 
     let mut used_gpu_instancing = false;
+    // Nodes that stand for one part or instance: the ones a clip can move.
+    let mut own_nodes: HashMap<(Option<&str>, &str), usize> = HashMap::new();
 
     let mut proto_strategies: Vec<ScenePackStrategy> =
         vec![ScenePackStrategy::Standalone; prototypes.len()];
@@ -1643,7 +1648,7 @@ pub(crate) fn write_grouped_scene_glb(
         match strat {
             ScenePackStrategy::Standalone | ScenePackStrategy::DataInstance => {
                 let gtrs = local_trs(inst);
-                push_child_node(
+                let idx = push_child_node(
                     emit_trs_node(inst.name, mesh_idx, gtrs),
                     inst.group,
                     &mut gltf_nodes,
@@ -1651,6 +1656,7 @@ pub(crate) fn write_grouped_scene_glb(
                     &mut group_node_map,
                     &mut group_children,
                 );
+                own_nodes.entry((inst.group, inst.name)).or_insert(idx);
             }
             ScenePackStrategy::GpuInstance | ScenePackStrategy::GpuInstanceSpatialCells => {
                 if emitted_gpu_proto[inst.proto_idx] {
@@ -1687,7 +1693,7 @@ pub(crate) fn write_grouped_scene_glb(
                         if batch.len() == 1 {
                             let one = &instances[batch[0]];
                             let gtrs = local_trs(one);
-                            push_child_node(
+                            let idx = push_child_node(
                                 emit_trs_node(one.name, mesh_idx, gtrs),
                                 grp_opt,
                                 &mut gltf_nodes,
@@ -1695,6 +1701,7 @@ pub(crate) fn write_grouped_scene_glb(
                                 &mut group_node_map,
                                 &mut group_children,
                             );
+                            own_nodes.entry((one.group, one.name)).or_insert(idx);
                             continue;
                         }
                         let gtrs_list: Vec<crate::instancing::Trs> = batch
@@ -1787,6 +1794,14 @@ pub(crate) fn write_grouped_scene_glb(
     if gltf_nodes.is_empty() || root_node_indices.is_empty() {
         return Err("scene had no non-empty meshes to export".into());
     }
+    let node_of = |part: &str| {
+        // Parts come before instances, which may share a part's name.
+        nodes.iter().find(|n| n.name == part).and_then(|n| own_nodes.get(&(n.group, n.name))).copied().ok_or_else(|| {
+            format!("part '{part}' has no node of its own to move (no geometry, or packed in EXT_mesh_gpu_instancing)")
+        })
+    };
+    let mut buffers = crate::anim::GltfBuffers { bin: &mut bin, views: &mut bviews, accessors: &mut accessors };
+    let animations = crate::anim::write_gltf(clips, &gltf_nodes, node_of, opts.yup, k, &mut buffers)?;
     let texture_json = (!textures.images.is_empty()).then(|| {
         let [views, images, samplers, texs] = textures.write(&mut bin, bviews.len());
         bviews.extend(views.as_array().into_iter().flatten().cloned());
@@ -1806,6 +1821,9 @@ pub(crate) fn write_grouped_scene_glb(
         "bufferViews": bviews,
         "buffers": [{"byteLength": bin.len()}]
     });
+    if !clips.is_empty() {
+        root["animations"] = animations;
+    }
     if !gltf_materials.is_empty() {
         root["materials"] = serde_json::json!(gltf_materials);
     }

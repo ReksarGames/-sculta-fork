@@ -1,6 +1,7 @@
 //! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
+use crate::anim::{Animation, Motion};
 use crate::import::GlbImportWarnings;
 use crate::boolean::{
     boolean_op_certified, tool_nudge_warning, with_tool_nudge_report, BoolOp, OverlapCheck, ToolNudge,
@@ -155,6 +156,7 @@ struct SceneSnapshot {
     instances: BTreeMap<String, Vec<SceneInstance>>,
     occluders: BTreeMap<String, Arc<PolyMesh>>,
     refimages: BTreeMap<String, crate::render::look::RefImage>,
+    animations: Vec<Animation>,
     scalars: BTreeMap<String, f64>,
     consumed_operands: BTreeSet<String>,
     part_order: Vec<String>,
@@ -207,6 +209,7 @@ pub struct Scene {
     /// Viewport-only reference image planes (`refimage()`), one per view: drawn by the look
     /// renderer, never exported, baked or linted.
     refimages: BTreeMap<String, crate::render::look::RefImage>,
+    animations: Vec<Animation>,
     scalars: BTreeMap<String, f64>,
     consumed_operands: BTreeSet<String>,
     /// Live part names in assignment order, newest last.
@@ -264,6 +267,7 @@ impl Scene {
             instances: BTreeMap::new(),
             occluders: BTreeMap::new(),
             refimages: BTreeMap::new(),
+            animations: Vec::new(),
             scalars: BTreeMap::new(),
             consumed_operands: BTreeSet::new(),
             part_order: Vec::new(),
@@ -1023,10 +1027,14 @@ impl Scene {
         for (path, pivot) in &part_paths {
             frames.insert(path.as_str(), Trs::from_translation(*pivot));
         }
-        if !part_paths.is_empty() {
+        // Clips also need every node on its own pivot.
+        if !part_paths.is_empty() || !self.animations.is_empty() {
             opts.deduplicate = false;
         }
-        let glb = crate::export::write_grouped_scene_glb(&nodes, self.unit, opts, &frames)
+        for clip in &self.animations {
+            self.check_animation(clip)?;
+        }
+        let glb = crate::export::write_grouped_scene_glb(&nodes, self.unit, opts, &frames, &self.animations)
             .map_err(SceneError::OpFailed)?;
         let extras: Vec<(&str, serde_json::Value)> = self
             .parts
@@ -1292,6 +1300,7 @@ impl Scene {
             instances: self.instances.clone(),
             occluders: self.occluders.clone(),
             refimages: self.refimages.clone(),
+            animations: self.animations.clone(),
             scalars: self.scalars.clone(),
             consumed_operands: self.consumed_operands.clone(),
             part_order: self.part_order.clone(),
@@ -1311,6 +1320,7 @@ impl Scene {
         self.instances = snap.instances;
         self.occluders = snap.occluders;
         self.refimages = snap.refimages;
+        self.animations = snap.animations;
         self.scalars = snap.scalars;
         self.consumed_operands = snap.consumed_operands;
         self.part_order = snap.part_order;
@@ -1724,7 +1734,13 @@ impl Scene {
         let removed_occ = self.occluders.remove(name).is_some();
         self.part_groups.remove(name);
         self.consumed_operands.remove(name);
-        if removed_part || removed_inst || removed_occ {
+        let mut removed = removed_part || removed_inst || removed_occ;
+        if !removed {
+            let clips = self.animations.len();
+            self.animations.retain(|a| a.name != name);
+            removed = self.animations.len() < clips;
+        }
+        if removed {
             if removed_part {
                 self.part_order.retain(|part| part != name);
             }
@@ -1790,6 +1806,57 @@ impl Scene {
     /// Reference image planes, by view name.
     pub fn refimages(&self) -> Vec<&crate::render::look::RefImage> {
         self.refimages.values().collect()
+    }
+
+    /// Add a clip, or replace the one with its name.
+    pub fn set_animation(&mut self, clip: Animation) -> Result<(), SceneError> {
+        self.check_animation(&clip)?;
+        match self.animations.iter_mut().find(|a| a.name == clip.name) {
+            Some(old) => *old = clip,
+            None => self.animations.push(clip),
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn animations(&self) -> &[Animation] {
+        &self.animations
+    }
+
+    /// Point the clips at a part's new name.
+    pub fn rename_animated_part(&mut self, old: &str, new: &str) {
+        for track in self.animations.iter_mut().flat_map(|a| &mut a.tracks) {
+            if track.part == old {
+                track.part = new.to_string();
+            }
+        }
+    }
+
+    /// A clip is checked when it is set and again on export: parts can change in between.
+    fn check_animation(&self, clip: &Animation) -> Result<(), SceneError> {
+        let fail = |why: String| Err(SceneError::OpFailed(format!("animation '{}': {why}", clip.name)));
+        if let Err(why) = clip.validate() {
+            return fail(why);
+        }
+        for track in &clip.tracks {
+            let name = &track.part;
+            let Some(entry) = self.parts.get(name) else {
+                return fail(if self.instances.contains_key(name) {
+                    format!("'{name}' is a set of inst() copies, which cannot move one by one; make the moving one a part")
+                } else if self.has_children_under(name) {
+                    format!("'{name}' is a group; animate one part and attach the others to it with parent()")
+                } else {
+                    format!("unknown part '{name}' (existing parts: {})", self.part_list_str())
+                });
+            };
+            if matches!(track.motion, Motion::Turn(_))
+                && entry.mesh.pivot.is_none()
+                && self.export_settings.pivot == Pivot::Origin
+            {
+                return fail(format!("'{name}' has no hinge to turn about; add | pivot((x, y, z)) to the part"));
+            }
+        }
+        Ok(())
     }
 
     /// Named meshes for the look renderer: parts in assignment order, then each instance set

@@ -1,0 +1,322 @@
+//! Rigid part animation: named clips of hinge turns and straight slides of whole parts.
+//! Tracks are baked to linear keys, so previews, checks and the glTF file play the same motion.
+
+use crate::instancing::quat_to_mat3;
+use crate::math::Vec3;
+use serde_json::{json, Value};
+
+/// Keys per second of an eased segment: glTF has no named easing.
+const EASE_RATE: f64 = 30.0;
+/// Largest turn between two keys, in degrees: a linear glTF rotation takes the shorter arc.
+const MAX_TURN_STEP: f64 = 120.0;
+const MAX_KEYS: usize = 100_000;
+
+/// What a track does to its part, relative to the rest pose. Directions are unit vectors in scene axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Motion {
+    /// Degrees about this axis through the part's pivot (right-hand rule).
+    Turn(Vec3),
+    /// Model units along this direction.
+    Slide(Vec3),
+}
+
+/// Easing of every segment between two keys.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Ease {
+    #[default]
+    Linear,
+    In,
+    Out,
+    InOut,
+}
+
+impl Ease {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "linear" => Ok(Self::Linear),
+            "in" => Ok(Self::In),
+            "out" => Ok(Self::Out),
+            "in_out" => Ok(Self::InOut),
+            _ => Err(format!("unknown ease '{name}' (linear, in, out, in_out)")),
+        }
+    }
+
+    fn apply(self, u: f64) -> f64 {
+        match self {
+            Self::Linear => u,
+            Self::In => u * u,
+            Self::Out => u * (2.0 - u),
+            Self::InOut => u * u * (3.0 - 2.0 * u),
+        }
+    }
+}
+
+/// One motion of one part, as linear keys `(seconds, degrees or model units)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub part: String,
+    pub motion: Motion,
+    keys: Vec<(f64, f64)>,
+}
+
+impl Track {
+    /// Check `keys` and bake `ease` and long turns into them.
+    pub fn new(part: String, motion: Motion, keys: &[(f64, f64)], ease: Ease) -> Result<Self, String> {
+        let (Motion::Turn(d) | Motion::Slide(d)) = motion;
+        if !d.is_finite() || (d.len() - 1.0).abs() > 1e-6 {
+            return Err("the direction must not be zero".into());
+        }
+        let Some(&first) = keys.first() else {
+            return Err("keys needs at least one (seconds, value) pair".into());
+        };
+        if let Some((t, v)) = keys.iter().find(|(t, v)| !t.is_finite() || !v.is_finite() || *t < 0.0) {
+            return Err(format!("bad key ({t}, {v}): time must be 0 or later, and both numbers finite"));
+        }
+        let mut baked = vec![first];
+        for w in keys.windows(2) {
+            let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+            if t1 <= t0 {
+                return Err(format!("keys must go forward in time, but {t1} s follows {t0} s"));
+            }
+            let mut steps = 1.0_f64;
+            if ease != Ease::Linear && v0 != v1 {
+                steps = ((t1 - t0) * EASE_RATE).ceil().max(1.0);
+            }
+            if matches!(motion, Motion::Turn(_)) {
+                // No easing here is steeper than twice the straight line.
+                let slope = if ease == Ease::Linear { 1.0 } else { 2.0 };
+                steps = steps.max((slope * (v1 - v0).abs() / MAX_TURN_STEP).ceil());
+            }
+            if baked.len() as f64 + steps > MAX_KEYS as f64 {
+                return Err(format!("the track needs more than {MAX_KEYS} keys (too long or too many turns)"));
+            }
+            for s in 1..steps as usize {
+                let u = s as f64 / steps;
+                baked.push((t0 + (t1 - t0) * u, v0 + (v1 - v0) * ease.apply(u)));
+            }
+            baked.push((t1, v1));
+        }
+        // glTF stores times as f32 and wants them strictly increasing.
+        if let Some(w) = baked.windows(2).find(|w| w[1].0 as f32 <= w[0].0 as f32) {
+            return Err(format!("keys near {} s are too close together", w[0].0));
+        }
+        Ok(Self { part, motion, keys: baked })
+    }
+
+    /// Degrees or model units at time `t`; the first and last keys hold outside their range.
+    pub fn value(&self, t: f64) -> f64 {
+        let next = self.keys.partition_point(|k| k.0 <= t);
+        if next == 0 {
+            return self.keys[0].1;
+        }
+        let (t0, v0) = self.keys[next - 1];
+        match self.keys.get(next) {
+            Some(&(t1, v1)) => v0 + (v1 - v0) * (t - t0) / (t1 - t0),
+            None => v0,
+        }
+    }
+
+    fn end(&self) -> f64 {
+        self.keys[self.keys.len() - 1].0
+    }
+}
+
+/// A named clip. Parts without a track stay still, or follow their parent part.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Animation {
+    pub name: String,
+    /// Seconds; `None` ends the clip at its last key or mark.
+    pub length: Option<f64>,
+    pub looped: bool,
+    pub tracks: Vec<Track>,
+    /// Named moments `(name, seconds)`, written to the glTF `extras`.
+    pub marks: Vec<(String, f64)>,
+}
+
+impl Animation {
+    pub fn length(&self) -> f64 {
+        let ends = self.tracks.iter().map(Track::end).chain(self.marks.iter().map(|m| m.1));
+        self.length.unwrap_or_else(|| ends.fold(0.0, f64::max))
+    }
+
+    /// One line for the eval report.
+    pub fn summary(&self) -> String {
+        let moves = self.tracks.iter().map(|t| match t.motion {
+            Motion::Turn(_) => format!("turn {}", t.part),
+            Motion::Slide(_) => format!("slide {}", t.part),
+        });
+        let marks = self.marks.iter().map(|(name, t)| format!("mark {name} {t} s"));
+        let all: Vec<String> = moves.chain(marks).collect();
+        format!("anim '{}' {} s{}: {}", self.name, self.length(), if self.looped { ", loop" } else { "" }, all.join(", "))
+    }
+
+    /// The rules that need no scene.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let length = self.length();
+        if self.name.trim().is_empty() {
+            return Err("a clip needs a name".into());
+        }
+        if self.tracks.is_empty() {
+            return Err("nothing moves; add | turn(...) or | slide(...)".into());
+        }
+        if !(length.is_finite() && length > 0.0) {
+            return Err(format!("length must be above 0 s, got {length}"));
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            if t.end() > length {
+                return Err(format!("'{}' has a key at {} s, after the end of the clip ({length} s)", t.part, t.end()));
+            }
+            let turns = |t: &Track| matches!(t.motion, Motion::Turn(_));
+            if turns(t) && self.tracks[..i].iter().any(|p| turns(p) && p.part == t.part) {
+                return Err(format!("'{}' has two turns; put all its keys in one", t.part));
+            }
+        }
+        match self.marks.iter().find(|(_, t)| !(0.0..=length).contains(t)) {
+            Some((name, t)) => Err(format!("mark '{name}' at {t} s is outside the clip (0..{length} s)")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Binary data and its glTF descriptions, shared with the scene writer.
+pub(crate) struct GltfBuffers<'a> {
+    pub bin: &'a mut Vec<u8>,
+    pub views: &'a mut Vec<Value>,
+    pub accessors: &'a mut Vec<Value>,
+}
+
+impl GltfBuffers<'_> {
+    fn push(&mut self, rows: usize, data: &[f32], kind: &str) -> usize {
+        while self.bin.len() % 4 != 0 {
+            self.bin.push(0);
+        }
+        self.views.push(json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": data.len() * 4}));
+        self.bin.extend(data.iter().flat_map(|v| v.to_le_bytes()));
+        let mut acc = json!({"bufferView": self.views.len() - 1, "componentType": 5126, "count": rows, "type": kind});
+        if kind == "SCALAR" {
+            // Times: glTF requires their range, and they are sorted.
+            acc["min"] = json!([data[0]]);
+            acc["max"] = json!([data[rows - 1]]);
+        }
+        self.accessors.push(acc);
+        self.accessors.len() - 1
+    }
+}
+
+/// The glTF `animations` array. `node_of` finds the node of a part; keys are written on top of the
+/// rest transform of that node, so its parent, pivot, up axis and unit are already in it. Parts are
+/// never rotated in the scene, so node axes are the scene axes.
+pub(crate) fn write_gltf(
+    clips: &[Animation],
+    nodes: &[Value],
+    node_of: impl Fn(&str) -> Result<usize, String>,
+    yup: bool,
+    unit: f64,
+    out: &mut GltfBuffers<'_>,
+) -> Result<Value, String> {
+    let axes = |v: Vec3| if yup { Vec3::new(v.x, v.z, -v.y) } else { v };
+    let mut list = Vec::new();
+    for clip in clips {
+        let length = clip.length();
+        let (mut channels, mut samplers) = (Vec::new(), Vec::new());
+        let mut add = |node: usize, path: &str, times: &[f64], data: &[f32]| {
+            let secs: Vec<f32> = times.iter().map(|t| *t as f32).collect();
+            let input = out.push(secs.len(), &secs, "SCALAR");
+            let output = out.push(secs.len(), data, if path == "rotation" { "VEC4" } else { "VEC3" });
+            channels.push(json!({"sampler": samplers.len(), "target": {"node": node, "path": path}}));
+            samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
+        };
+        // The last pose is held to the end of the clip: glTF takes the length from the last key.
+        let hold = |times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            times.dedup_by_key(|t| *t as f32);
+            if times.last().is_some_and(|t| (*t as f32) < length as f32) {
+                times.push(length);
+            }
+        };
+        for (i, track) in clip.tracks.iter().enumerate() {
+            let node = node_of(&track.part).map_err(|e| format!("animation '{}': {e}", clip.name))?;
+            let rest = |key: &str, i: usize, d: f64| nodes[node][key][i].as_f64().unwrap_or(d);
+            let q = [0, 1, 2, 3].map(|i| rest("rotation", i, if i == 3 { 1.0 } else { 0.0 }));
+            match track.motion {
+                Motion::Turn(axis) => {
+                    let mut times: Vec<f64> = track.keys.iter().map(|k| k.0).collect();
+                    hold(&mut times);
+                    let (a, u) = (axes(axis), Vec3::new(q[0], q[1], q[2]));
+                    let data: Vec<f32> = times
+                        .iter()
+                        .flat_map(|&t| {
+                            let (s, c) = (track.value(t).to_radians() * 0.5).sin_cos();
+                            let v = a * (s * q[3]) + u * c + u.cross(a) * s;
+                            [v.x, v.y, v.z, q[3] * c - u.dot(a) * s].map(|x| x as f32)
+                        })
+                        .collect();
+                    add(node, "rotation", &times, &data);
+                }
+                // Several slides of one part add up in one channel, written at the first of them.
+                Motion::Slide(_) => {
+                    let slides: Vec<(&Track, Vec3)> = clip.tracks.iter().filter(|t| t.part == track.part)
+                        .filter_map(|t| match t.motion {
+                            Motion::Slide(d) => Some((t, axes(d).mul_mat3(&quat_to_mat3(q)) * unit)),
+                            Motion::Turn(_) => None,
+                        })
+                        .collect();
+                    if clip.tracks[..i].iter().any(|t| std::ptr::eq(t, slides[0].0)) {
+                        continue;
+                    }
+                    let mut times: Vec<f64> = slides.iter().flat_map(|(t, _)| t.keys.iter().map(|k| k.0)).collect();
+                    hold(&mut times);
+                    let home = Vec3::new(rest("translation", 0, 0.0), rest("translation", 1, 0.0), rest("translation", 2, 0.0));
+                    let data: Vec<f32> = times
+                        .iter()
+                        .flat_map(|&t| slides.iter().fold(home, |p, (s, d)| p + *d * s.value(t)).to_f32_array())
+                        .collect();
+                    add(node, "translation", &times, &data);
+                }
+            }
+        }
+        let marks: Vec<Value> = clip.marks.iter().map(|(name, t)| json!({"name": name, "time": t})).collect();
+        list.push(json!({
+            "name": clip.name,
+            "channels": channels,
+            "samplers": samplers,
+            "extras": {"schnapps": {"length": length, "loop": clip.looped, "marks": marks}}
+        }));
+    }
+    Ok(Value::Array(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part under an imported, rotated group: its node carries the inverse rotation at rest.
+    #[test]
+    fn keys_keep_scene_axes_under_a_rotated_parent() {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        // The parent is turned -90 degrees about Z, so the node's rest is +90: scene X is parent Y.
+        let nodes = [json!({"name": "Lid", "translation": [1.0, 2.0, 3.0], "rotation": [0.0, 0.0, h, h]})];
+        let keys = [(0.0, 0.0), (1.0, 90.0)];
+        let clip = Animation {
+            name: "a".into(),
+            tracks: vec![
+                Track::new("Lid".into(), Motion::Turn(Vec3::X), &keys, Ease::Linear).unwrap(),
+                Track::new("Lid".into(), Motion::Slide(Vec3::X), &keys, Ease::Linear).unwrap(),
+            ],
+            ..Default::default()
+        };
+        let (mut bin, mut views, mut accessors) = (vec![0; 3], Vec::new(), Vec::new());
+        let mut out = GltfBuffers { bin: &mut bin, views: &mut views, accessors: &mut accessors };
+        write_gltf(&[clip], &nodes, |_| Ok(0), false, 0.1, &mut out).unwrap();
+        let last = |view: usize, n: usize| -> Vec<f64> {
+            let end = (views[view]["byteOffset"].as_u64().unwrap() + views[view]["byteLength"].as_u64().unwrap()) as usize;
+            bin[end - n * 4..end].chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect()
+        };
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+        // +90 about Z, then +90 about scene X: scene Y goes to Z, and stays Z in the parent.
+        let q = last(1, 4);
+        let y = Vec3::Y.mul_mat3(&quat_to_mat3([q[0], q[1], q[2], q[3]]));
+        assert!(near(&y.to_array(), &[0.0, 0.0, 1.0]), "{y:?}");
+        assert!(near(&last(3, 3), &[1.0, 11.0, 3.0]), "{:?}", last(3, 3));
+    }
+}

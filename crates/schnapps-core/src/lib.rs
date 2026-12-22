@@ -11,6 +11,7 @@
 //! - A scene-level model length unit (default metre) that unit-aware exporters (3MF, STEP, GLB) honour
 
 pub mod analytic;
+pub mod anim;
 pub mod boolean;
 #[doc(hidden)]
 pub mod bake;
@@ -44,6 +45,7 @@ pub mod units;
 pub mod uv;
 pub mod uv_policy;
 
+pub use anim::{Animation, Ease, Motion, Track};
 pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};

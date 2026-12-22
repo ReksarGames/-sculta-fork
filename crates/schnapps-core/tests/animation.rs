@@ -1,0 +1,259 @@
+//! Rigid clips in the scene `.glb`: the written keys, played back from the raw file, must put
+//! every vertex where the geometry says.
+use schnapps_core::instancing::{GlbSceneOptions, Trs};
+use schnapps_core::math::{Aabb, Vec3};
+use schnapps_core::primitives::make_box;
+use schnapps_core::{Animation, Ease, Motion, Pivot, Scene, Track, Unit};
+use serde_json::Value;
+
+struct Glb {
+    json: Value,
+    bin: Vec<u8>,
+}
+
+impl Glb {
+    fn read(bytes: &[u8]) -> Self {
+        let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        Self { json: serde_json::from_slice(&bytes[20..20 + len]).unwrap(), bin: bytes[28 + len..].to_vec() }
+    }
+
+    fn floats(&self, accessor: &Value) -> Vec<Vec<f64>> {
+        let a = &self.json["accessors"][accessor.as_u64().unwrap() as usize];
+        assert_eq!(a["componentType"], 5126);
+        let n = match a["type"].as_str().unwrap() { "SCALAR" => 1, "VEC3" => 3, _ => 4 };
+        let v = &self.json["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+        let (off, count) = (v["byteOffset"].as_u64().unwrap() as usize, a["count"].as_u64().unwrap() as usize);
+        assert_eq!((off % 4, v["byteLength"].as_u64().unwrap() as usize), (0, count * n * 4));
+        self.bin[off..off + count * n * 4]
+            .chunks(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+            .collect::<Vec<_>>()
+            .chunks(n)
+            .map(<[f64]>::to_vec)
+            .collect()
+    }
+
+    fn node(&self, name: &str) -> usize {
+        self.json["nodes"].as_array().unwrap().iter().position(|n| n["name"] == name && n.get("mesh").is_some()).unwrap()
+    }
+
+    /// Local transform of a node at `t`, by the glTF rules: LINEAR, held outside the keys.
+    fn local(&self, node: usize, clip: usize, t: f64) -> Trs {
+        let mut trs = Trs::IDENTITY;
+        let n = &self.json["nodes"][node];
+        let rest = |key: &str| n[key].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>());
+        if let Some(v) = rest("translation") { trs.translation.copy_from_slice(&v); }
+        if let Some(v) = rest("rotation") { trs.rotation.copy_from_slice(&v); }
+        let anim = &self.json["animations"][clip];
+        for c in anim["channels"].as_array().unwrap().iter().filter(|c| c["target"]["node"] == node) {
+            let s = &anim["samplers"][c["sampler"].as_u64().unwrap() as usize];
+            assert_eq!(s["interpolation"], "LINEAR");
+            let (times, vals) = (self.floats(&s["input"]), self.floats(&s["output"]));
+            assert_eq!(times.len(), vals.len());
+            assert!(times.windows(2).all(|w| w[0][0] < w[1][0]));
+            let i = times.partition_point(|k| k[0] <= t).clamp(1, times.len().max(2) - 1);
+            let u = ((t - times[i - 1][0]) / (times[i][0] - times[i - 1][0])).clamp(0.0, 1.0);
+            let (a, b) = (&vals[i - 1], &vals[i]);
+            if c["target"]["path"] == "translation" {
+                for k in 0..3 { trs.translation[k] = a[k] + (b[k] - a[k]) * u; }
+            } else {
+                let dot: f64 = (0..4).map(|k| a[k] * b[k]).sum();
+                assert!(dot > 0.4, "a step turns the long way round: dot {dot}");
+                let th = dot.min(1.0).acos();
+                let (p, q) = if th < 1e-6 { (1.0 - u, u) } else { (((1.0 - u) * th).sin() / th.sin(), (u * th).sin() / th.sin()) };
+                for k in 0..4 { trs.rotation[k] = a[k] * p + b[k] * q; }
+            }
+        }
+        trs
+    }
+
+    /// Bounds of a part's vertices in the file's world space at `t`.
+    fn bounds(&self, name: &str, clip: usize, t: f64) -> Aabb {
+        let nodes = self.json["nodes"].as_array().unwrap();
+        let (own, mut bb) = (self.node(name), Aabb::empty());
+        for prim in self.json["meshes"][nodes[own]["mesh"].as_u64().unwrap() as usize]["primitives"].as_array().unwrap() {
+            for v in self.floats(&prim["attributes"]["POSITION"]) {
+                let (mut p, mut at) = (Vec3::new(v[0], v[1], v[2]), Some(own));
+                while let Some(i) = at {
+                    p = self.local(i, clip, t).apply_point(p);
+                    at = nodes.iter().position(|n| n["children"].as_array().is_some_and(|c| c.iter().any(|c| c == i)));
+                }
+                bb.include(p);
+            }
+        }
+        bb
+    }
+}
+
+const HINGE: Vec3 = Vec3::new(0.0, 0.5, 1.0);
+
+fn block(size: [f64; 3], at: [f64; 3]) -> schnapps_core::PolyMesh {
+    let mut m = make_box(size[0], size[1], size[2], 1);
+    m.translate(Vec3::from_array(at));
+    m
+}
+
+/// A box, a lid hinged on its rear edge, a knob on the lid and a latch that slides inside the lid.
+fn chest() -> Scene {
+    let mut s = Scene::new();
+    s.set_part("Body", block([2.0, 1.0, 1.0], [0.0, 0.0, 0.5])).unwrap();
+    let mut lid = block([2.0, 1.0, 0.1], [0.0, 0.0, 1.05]);
+    lid.pivot = Some(Pivot::Point(HINGE.to_array()));
+    s.set_part("Lid", lid).unwrap();
+    s.set_part("Knob", block([0.1, 0.2, 0.3], [0.4, -0.3, 1.25])).unwrap();
+    s.set_part("Latch", block([0.2, 0.1, 0.2], [-0.5, -0.55, 0.95])).unwrap();
+    for (child, parent) in [("Lid", "Body"), ("Knob", "Lid"), ("Latch", "Lid")] {
+        s.set_part_parent(child, parent).unwrap();
+    }
+    s
+}
+
+fn turn(part: &str, axis: Vec3, keys: &[(f64, f64)], ease: Ease) -> Track {
+    Track::new(part.into(), Motion::Turn(axis), keys, ease).unwrap()
+}
+
+fn slide(part: &str, dir: Vec3, keys: &[(f64, f64)]) -> Track {
+    Track::new(part.into(), Motion::Slide(dir), keys, Ease::Linear).unwrap()
+}
+
+fn open_clip() -> Animation {
+    Animation {
+        name: "open".into(),
+        length: Some(1.5),
+        tracks: vec![
+            slide("Latch", Vec3::X, &[(0.0, 0.0), (0.2, 0.3)]),
+            turn("Lid", -Vec3::X, &[(0.2, 0.0), (1.0, 250.0), (1.2, 90.0)], Ease::Out),
+            slide("Latch", Vec3::Z, &[(0.1, 0.0), (0.4, -0.1)]),
+        ],
+        marks: vec![("release".into(), 0.2)],
+        ..Default::default()
+    }
+}
+
+fn close(a: Aabb, b: Aabb) -> bool {
+    (a.min - b.min).len() < 1e-5 && (a.max - b.max).len() < 1e-5
+}
+
+#[test]
+fn played_file_matches_the_geometry_in_every_up_axis_and_unit() {
+    for (y_up, yup, unit) in [(false, true, Unit::Meter), (false, false, Unit::Meter), (true, true, Unit::Meter), (false, true, Unit::Centimeter)] {
+        let mut s = chest();
+        s.unit = unit;
+        s.export_settings.y_up = y_up;
+        s.set_animation(open_clip()).unwrap();
+        let glb = Glb::read(&s.export_scene_glb_bytes(yup).unwrap());
+        let k = unit.meters_per_unit();
+        for (t, degrees, dx, dz) in [(0.0, 0.0, 0.0, 0.0), (0.1, 0.0, 0.15, 0.0), (1.0, 250.0, 0.3, -0.1), (1.2, 90.0, 0.3, -0.1), (1.5, 90.0, 0.3, -0.1)] {
+            for part in ["Body", "Lid", "Knob", "Latch"] {
+                let mut want = Aabb::empty();
+                for &v in &s.get_part(part).unwrap().verts {
+                    let mut p = v;
+                    if part == "Latch" {
+                        p = p + Vec3::new(dx, 0.0, dz);
+                    }
+                    if part != "Body" {
+                        p = (p - HINGE).rotate_x(-f64::to_radians(degrees)) + HINGE;
+                    }
+                    let p = p * k;
+                    want.include(if yup && !y_up { Vec3::new(p.x, p.z, -p.y) } else { p });
+                }
+                let got = glb.bounds(part, 0, t);
+                assert!(close(got, want), "{part} at {t} s, y_up={y_up} yup={yup}: {got:?} != {want:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn clip_header_holds_length_marks_and_loop() {
+    let mut s = chest();
+    s.set_animation(open_clip()).unwrap();
+    s.set_animation(Animation { name: "spin".into(), looped: true, tracks: vec![turn("Lid", Vec3::Z, &[(0.0, 0.0), (2.0, 720.0)], Ease::Linear)], ..Default::default() }).unwrap();
+    let glb = Glb::read(&s.export_scene_glb_bytes(true).unwrap());
+    let clips = glb.json["animations"].as_array().unwrap();
+    assert_eq!(clips.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "spin"]);
+    let meta = &clips[0]["extras"]["schnapps"];
+    assert_eq!((meta["length"].as_f64(), meta["loop"].as_bool()), (Some(1.5), Some(false)));
+    assert_eq!(meta["marks"], serde_json::json!([{"name": "release", "time": 0.2}]));
+    assert_eq!(clips[1]["extras"]["schnapps"]["loop"], true);
+    // Two slides of one part share a channel: glTF allows one per node and path.
+    assert_eq!(clips[0]["channels"].as_array().unwrap().len(), 2);
+    for c in clips {
+        for s in c["samplers"].as_array().unwrap() {
+            let (times, a) = (glb.floats(&s["input"]), &glb.json["accessors"][s["input"].as_u64().unwrap() as usize]);
+            assert_eq!(a["min"][0].as_f64().unwrap(), times[0][0]);
+            assert_eq!(a["max"][0].as_f64().unwrap(), times[times.len() - 1][0]);
+        }
+    }
+    let ends: Vec<f64> = clips[0]["samplers"].as_array().unwrap().iter().map(|s| glb.floats(&s["input"]).last().unwrap()[0]).collect();
+    assert_eq!(ends, [1.5, 1.5], "every channel holds to the end of the clip");
+}
+
+#[test]
+fn easing_is_baked_and_ends_exactly() {
+    let t = turn("Lid", Vec3::X, &[(0.0, 0.0), (1.0, 90.0)], Ease::InOut);
+    assert_eq!((t.value(-1.0), t.value(1.0), t.value(9.0)), (0.0, 90.0, 90.0));
+    assert!((t.value(0.5) - 45.0).abs() < 1e-9 && t.value(0.25) < 22.0);
+}
+
+#[test]
+fn unusable_clips_are_refused() {
+    let key = |keys: &[(f64, f64)]| Track::new("Lid".into(), Motion::Turn(Vec3::X), keys, Ease::Linear).unwrap_err();
+    assert!(key(&[]).contains("at least one"));
+    assert!(key(&[(0.5, 0.0), (0.2, 1.0)]).contains("0.2 s follows 0.5 s"));
+    assert!(key(&[(-1.0, 0.0)]).contains("0 or later"));
+    assert!(key(&[(0.0, 0.0), (1.0, 1e12)]).contains("more than"));
+    assert!(key(&[(10.0, 0.0), (10.0 + 1e-9, 1.0)]).contains("too close"));
+    assert!(Track::new("Lid".into(), Motion::Slide(Vec3::ZERO), &[(0.0, 0.0)], Ease::Linear).is_err());
+
+    let mut s = chest();
+    s.add_instances("Bolt", make_box(0.1, 0.1, 0.1, 1), vec![Trs::IDENTITY; 2], Some("Bolts".into())).unwrap();
+    let mut fails = |part: &str, turning: bool, want: &str| {
+        let motion = if turning { Motion::Turn(Vec3::X) } else { Motion::Slide(Vec3::X) };
+        let track = Track::new(part.into(), motion, &[(0.0, 0.0), (1.0, 1.0)], Ease::Linear).unwrap();
+        let err = s.set_animation(Animation { name: "a".into(), tracks: vec![track], ..Default::default() }).unwrap_err().to_string();
+        assert!(err.contains(want), "{err}");
+    };
+    fails("Lit", false, "unknown part 'Lit' (existing parts:");
+    fails("Bolt", false, "inst() copies");
+    fails("Bolts", false, "is a group");
+    fails("Knob", true, "no hinge");
+    let mut clip = open_clip();
+    clip.length = Some(1.0);
+    assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("after the end"));
+    clip.length = None;
+    clip.marks.push(("late".into(), -0.1));
+    assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("mark 'late'"));
+    clip.marks.clear();
+    clip.tracks.push(turn("Lid", Vec3::Y, &[(0.0, 1.0)], Ease::Linear));
+    assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("two turns"));
+    clip.tracks.clear();
+    assert!(s.set_animation(clip).unwrap_err().to_string().contains("nothing moves"));
+    assert!(s.animations().is_empty());
+}
+
+#[test]
+fn an_animated_part_stays_out_of_gpu_instancing() {
+    let mut s = Scene::new();
+    let shared = block([0.1, 0.1, 0.1], [0.0; 3]);
+    s.set_part("Key0", shared.clone()).unwrap();
+    s.add_instances("Key", shared, (0..64).map(|i| Trs::from_translation(Vec3::new(i as f64, 0.0, 0.0))).collect(), None).unwrap();
+    s.set_animation(Animation { name: "press".into(), tracks: vec![slide("Key0", -Vec3::Z, &[(0.0, 0.0), (0.1, 0.02)])], ..Default::default() }).unwrap();
+    let glb = Glb::read(&s.export_scene_glb_bytes_with_options(GlbSceneOptions::realtime()).unwrap());
+    assert!(glb.json["extensionsUsed"].to_string().contains("EXT_mesh_gpu_instancing"));
+    assert_eq!(glb.json["animations"][0]["channels"][0]["target"]["node"], glb.node("Key0"));
+}
+
+#[test]
+fn clips_follow_undo_renames_and_removed_parts() {
+    let mut s = chest();
+    s.checkpoint("still");
+    s.set_animation(open_clip()).unwrap();
+    s.rename_animated_part("Latch", "Hook");
+    assert!(s.export_scene_glb_bytes(true).unwrap_err().to_string().contains("animation 'open': unknown part 'Hook'"));
+    s.remove_part("open").unwrap();
+    assert!(s.animations().is_empty());
+    s.set_animation(open_clip()).unwrap();
+    s.rollback("still").unwrap();
+    assert!(s.animations().is_empty());
+}
