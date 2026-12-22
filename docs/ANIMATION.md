@@ -26,7 +26,16 @@ anim("open", length=1.5)
 | `hide("Part", s)`, `show("Part", s)` | From that second on the part is not drawn, or drawn; before it, the other way round. |
 | `mark("name", s)` | A named moment: a sound, a contact, a state change. |
 
-- `axis` and `dir` are `x`, `-y`, `"z"` or a vector, in scene axes. Values are relative to the modelled pose and hold before the first and after the last key.
+- `axis` and `dir` are `x`, `-y`, `"z"` or a vector, in scene axes at rest. The axes and directions of a child turn with its parent: a latch on an open lid slides along the lid.
+- Values are relative to the modelled pose, in every clip, and hold before the first and after the last key. So a clip that closes the lid starts at the open value: `keys=[(0, 105), (0.6, 0)]`.
+- A plus turn is counter-clockwise when the axis points at you. A lid hinged at the rear opens about `"-x"`, with `axes("y_up")` too. A door hinged on the left opens towards you about `"-z"`, with `axes("y_up")` about `"-y"`:
+
+```
+axes("y_up")                                           # +Y up, front +Z
+Lid = box(0.4, 0.02, 0.3, at=(0, 0.21, 0)) | pivot((0, 0.2, -0.15))
+anim("open") | turn("Lid", axis="-x", keys=[(0, 0), (0.8, 105)])
+```
+
 - `ease` is `linear` (default), `in`, `out` or `in_out`, applied between neighbouring keys: `u`, `u²`, `1 - (1 - u)²` and `u²(3 - 2u)`, where `u` goes from 0 to 1.
 - A key may set the ease of the segment that ends at it: `keys=[(0, 0), (0.4, 90, "in"), (0.5, 80, "out"), (0.6, 90, "in")]` falls, hits and rebounds.
 - One clip may move many parts; a part may both turn and slide in it.
@@ -85,7 +94,7 @@ A red lamp core turns green, a cartridge leaves the magazine: `hide("CoreRed", 0
 - One `LINEAR` channel per node and path. Easing is baked at 30 keys a second, because glTF has no named easing. A turn is split so that no step exceeds 120 degrees. Turns of one part that run at once are blended into one channel every 5 degrees, within 0.02 degrees of the exact pose. `follow()` and `aim()` become ordinary keys too, an aim within 0.02 degrees.
 - The `collider()` of a part that a clip moves is written as a child of that part, so it follows. At rest it stays in place. In a scene without clips it is a sibling, as before. Your own `parent("Lid_col-convcolonly", "Body")` wins, and so does a `turn()` or `slide()` of the collider itself. `group()` does not detach it.
 - Y-up conversion and the model unit apply to keys exactly as to nodes.
-- glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`.
+- glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`. Marks are nowhere else in the file.
 - Godot 4 imports the clips but ignores these extras. Read them from the file's JSON (`GLTFState.json`).
 - A looping clip `spin` is `spin-loop` in the file: Godot's importer reads a loop only from that ending and drops it, so the clip is `spin` there too. `anim("spin-loop")` is the same clip, and a script cannot have both.
 
@@ -102,7 +111,7 @@ schnapps look --anim unlock --time 0.5 --anim open --time 0.4 -o pose.png box.sc
 - `--time` draws one pose with every other `look` option, reference comparison included. Also in the MCP `look` tool (`anim`, `time`).
 - Several `--anim`, each with its `--time`, show one clip after another: the last one is played, and what only the earlier ones move stays where they stopped. The last one may be a `--video`.
 - `--video` needs an installed `ffmpeg`. `--frames DIR` writes `frame_0001.png` and on without it.
-- The camera of each view is held for the whole clip. It fits all poses, so nothing leaves the picture and the scale never changes. `--orbit` turns it by that many degrees from the first to the last frame.
+- The camera of each view is held for the whole clip. It fits all poses, so nothing leaves the picture and the scale never changes. `--orbit` turns it by that many degrees from the first to the last frame, starting at `--view` towards larger azimuth.
 - Frames: `length * fps`, plus one for the last pose unless the clip loops. The script is evaluated once; frames only move the parts.
 
 ### Collisions
@@ -136,6 +145,7 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 | Date | Needed | Now | Workaround |
 |---|---|---|---|
 | 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part, or give the moving copies a `group=` and move that |
+| 2026-12-22 | A part that bends or stretches: a cable that trails a lever, a spring that winds up | Refused: a clip moves whole parts | A chain of rigid links |
 | 2026-12-22 | Marks inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json` |
 | 2026-12-22 | Clips of a file read by `load_scene()` | Dropped with a warning, as before | Write the clip in the script |
 | 2026-12-22 | `refimage()` planes in a video | Hidden: they are placed by bounds that change with the pose | `--time` with `--ref` |
