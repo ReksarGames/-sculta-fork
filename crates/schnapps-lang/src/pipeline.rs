@@ -1408,8 +1408,9 @@ impl<'a> Parser<'a> {
             "slide" => &["part", "dir", "keys", "ease"],
             "follow" => &["part", "leader", "ratio", "axis", "dir"],
             "aim" => &["part", "at"],
+            "show" | "hide" => &["part", "time"],
             "mark" => &["name", "time"],
-            _ => return Err(format!("{ctx}: a clip takes turn(), slide(), follow(), aim() or mark(), not {op}()")),
+            _ => return Err(format!("{ctx}: a clip takes turn(), slide(), follow(), aim(), show(), hide() or mark(), not {op}()")),
         };
         check_allowed_kwargs(kw, slots, &ctx)?;
         check_positional_slots(pos.len(), slots, kw, &ctx)?;
@@ -1437,6 +1438,9 @@ impl<'a> Parser<'a> {
         if op == "aim" {
             clip.tracks.push(schnapps_core::Track::aim(part, name(need(1)?)?));
             return Ok(());
+        }
+        if op == "show" || op == "hide" {
+            return clip.show(part, need(1)?.as_num(&ctx)?, op == "show").map_err(|e| format!("{ctx}: {e}"));
         }
         if op == "follow" {
             let motion = match (arg(3), arg(4)) {
@@ -5466,7 +5470,7 @@ impl<'a> Parser<'a> {
                 self.pending_parent = Some(parent.to_string());
                 Ok(mesh)
             }
-            "turn" | "slide" | "follow" | "aim" | "mark" => Err(format!("{ctx}: belongs to a clip, not to a part: anim(\"open\") | {op_name}(...)")),
+            "turn" | "slide" | "follow" | "aim" | "show" | "hide" | "mark" => Err(format!("{ctx}: belongs to a clip, not to a part: anim(\"open\") | {op_name}(...)")),
             _ => Err(format!(
                 "{ctx}: unknown pipeline op '{op_name}'{}",
                 unknown_name_hint(op_name, PIPE_OP_NAMES)

@@ -34,6 +34,8 @@ pub enum Motion {
     Slide(Vec3),
     /// Turns about the pivot so that this side of it keeps facing the pivot of this part or group.
     Aim(String),
+    /// Drawn or not: 1 or 0 from each key on.
+    Show,
 }
 
 /// Easing of a segment between two keys.
@@ -137,6 +139,7 @@ impl Track {
         }
         let (t0, v0) = self.keys[next - 1];
         match self.keys.get(next) {
+            _ if self.motion == Motion::Show => v0,
             Some(&(t1, v1)) => v0 + (v1 - v0) * (t - t0) / (t1 - t0),
             None => v0,
         }
@@ -151,6 +154,26 @@ impl Track {
         match self.motion {
             Motion::Turn(_) | Motion::Aim(_) => "rotation",
             Motion::Slide(_) => "translation",
+            Motion::Show => "scale",
+        }
+    }
+
+    /// The states of a shown and hidden part after the one it starts in.
+    fn switches(&self) -> impl Iterator<Item = (&'static str, f64)> + '_ {
+        let start = usize::from(self.keys.len() > 1);
+        self.keys[start..].iter().map(|k| (if k.1 > 0.0 { "show" } else { "hide" }, k.0))
+    }
+
+    /// Smallest and largest value, and where it ends: a key list that lost its tail shows here.
+    pub fn range(&self) -> String {
+        let short = |v: f64| (v * 1e4).round() / 1e4;
+        let (lo, hi) = self.keys.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), k| (lo.min(k.1), hi.max(k.1)));
+        let (t, v) = self.keys[self.keys.len() - 1];
+        match &self.motion {
+            Motion::Turn(_) => format!("turn {} {}..{} deg to {} at {} s", self.part, short(lo), short(hi), short(v), short(t)),
+            Motion::Slide(_) => format!("slide {} {}..{} to {} at {} s", self.part, short(lo), short(hi), short(v), short(t)),
+            Motion::Aim(at) => format!("aim {} at {at}", self.part),
+            Motion::Show => self.switches().map(|(what, t)| format!("{what} {} at {} s", self.part, short(t))).collect::<Vec<_>>().join(", "),
         }
     }
 
@@ -185,10 +208,31 @@ impl Animation {
         self
     }
 
+    /// From `t` on `part` is drawn (`on`) or not; before that it is the other way round.
+    pub fn show(&mut self, part: String, t: f64, on: bool) -> Result<(), String> {
+        if !(t.is_finite() && t >= 0.0) {
+            return Err(format!("the time must be 0 s or later, got {t}"));
+        }
+        let state = |on: bool| f64::from(u8::from(on));
+        match self.tracks.iter_mut().find(|k| k.part == part && k.motion == Motion::Show) {
+            Some(k) if k.end() as f32 >= t as f32 => Err(format!("'{part}' already changes at {} s; write its show() and hide() in order of time", k.end())),
+            Some(k) => {
+                k.keys.push((t, state(on)));
+                Ok(())
+            }
+            None => {
+                let start = if t > 0.0 { vec![(0.0, state(!on))] } else { Vec::new() };
+                let keys = start.into_iter().chain([(t, state(on))]).collect();
+                self.tracks.push(Track { part, motion: Motion::Show, keys, turned: Vec::new() });
+                Ok(())
+            }
+        }
+    }
+
     /// `part` repeats what `leader` does in this clip so far, times `ratio`. With `motion` it turns
     /// or slides that way instead: a needle geared to a wheel, a screw that rises as it turns.
     pub fn follow(&mut self, part: &str, leader: &str, ratio: f64, motion: Option<Motion>) -> Result<(), String> {
-        let of = |turns: bool| self.tracks.iter().filter(move |t| t.part == leader && t.turns() == turns && !matches!(t.motion, Motion::Aim(_)));
+        let of = |turns: bool| self.tracks.iter().filter(move |t| t.part == leader && if turns { t.turns() } else { matches!(t.motion, Motion::Slide(_)) });
         let mut led: Vec<&Track> = of(true).chain(of(false)).collect();
         let Some(first) = led.first().copied() else {
             return Err(format!("'{leader}' has no turn() or slide() above this line to follow"));
@@ -215,12 +259,14 @@ impl Animation {
     }
 
     /// Motion of `part` itself at `t` (without its parents and its aim), in scene coordinates.
+    /// Its scale is 1, or 0 while it is hidden.
     pub(crate) fn motion(&self, part: &str, pivot: Vec3, t: f64) -> Trs {
-        let (mut rotation, mut slide) = ([0.0, 0.0, 0.0, 1.0], Vec3::ZERO);
+        let (mut rotation, mut slide, mut scale) = ([0.0, 0.0, 0.0, 1.0], Vec3::ZERO, [1.0; 3]);
         for track in self.tracks.iter().filter(|k| k.part == part) {
             let v = track.value(t);
             match track.motion {
                 Motion::Aim(_) => {}
+                Motion::Show => scale = [v; 3],
                 // Later turns carry the earlier ones: every axis is a fixed scene axis.
                 Motion::Turn(a) => {
                     let (s, c) = (v.to_radians() * 0.5).sin_cos();
@@ -230,7 +276,7 @@ impl Animation {
             }
         }
         let shift = pivot + slide - pivot.mul_mat3(&quat_to_mat3(rotation));
-        Trs { rotation, ..Trs::from_translation(shift) }
+        Trs { rotation, scale, ..Trs::from_translation(shift) }
     }
 
     /// Times of the rotation keys of `part`: the keys of its turns, and more where they run at once.
@@ -276,6 +322,7 @@ impl Animation {
             Motion::Turn(_) => format!("turn {}", t.part),
             Motion::Slide(_) => format!("slide {}", t.part),
             Motion::Aim(at) => format!("aim {} at {at}", t.part),
+            Motion::Show => t.switches().map(|(what, s)| format!("{what} {} {s} s", t.part)).collect::<Vec<_>>().join(", "),
         });
         let marks = self.marks.iter().map(|(name, t)| format!("mark {name} {t} s"));
         let all: Vec<String> = moves.chain(marks).collect();
@@ -303,7 +350,7 @@ impl Animation {
                 self.turn_times(&t.part)?;
             }
             let aimed = matches!(t.motion, Motion::Aim(_));
-            if aimed && self.tracks.iter().filter(|o| o.part == t.part && !matches!(o.motion, Motion::Slide(_))).count() > 1 {
+            if aimed && self.tracks.iter().filter(|o| o.part == t.part && o.path() == t.path()).count() > 1 {
                 return Err(format!("'{}' takes its turn from aim(); drop its other turn() or aim()", t.part));
             }
         }
@@ -430,7 +477,7 @@ pub(crate) fn write_gltf(
             let input = out.push(secs.len(), &secs, "SCALAR");
             let output = out.push(secs.len(), data, if path == "rotation" { "VEC4" } else { "VEC3" });
             channels.push(json!({"sampler": samplers.len(), "target": {"node": node, "path": path}}));
-            samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
+            samplers.push(json!({"input": input, "output": output, "interpolation": if path == "scale" { "STEP" } else { "LINEAR" }}));
         };
         // The last pose is held to the end of the clip: glTF takes the length from the last key.
         let hold = |times: &mut Vec<f64>| {
@@ -466,6 +513,12 @@ pub(crate) fn write_gltf(
                 Motion::Aim(_) => {
                     let (times, turns): (Vec<f64>, Vec<_>) = track.turned.iter().copied().unzip();
                     let data: Vec<f32> = turns.into_iter().flat_map(turned).collect();
+                    add(node, track.path(), &times, &data);
+                }
+                Motion::Show => {
+                    let mut times: Vec<f64> = track.keys.iter().map(|k| k.0).collect();
+                    hold(&mut times);
+                    let data: Vec<f32> = times.iter().flat_map(|&t| [0, 1, 2].map(|i| (rest("scale", i, 1.0) * track.value(t)) as f32)).collect();
                     add(node, track.path(), &times, &data);
                 }
                 Motion::Slide(_) => {

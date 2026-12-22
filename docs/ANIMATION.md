@@ -23,6 +23,7 @@ anim("open", length=1.5)
 | `slide("Part", dir=, keys=[(s, dist), ...], ease=)` | Model units along a direction. |
 | `follow("Part", "Leader", ratio, axis=, dir=)` | Repeats the turns and slides of another part, times `ratio`. |
 | `aim("Part", at="Target")` | Turns about its pivot to keep facing the pivot of another part. |
+| `hide("Part", s)`, `show("Part", s)` | From that second on the part is not drawn, or drawn; before it, the other way round. |
 | `mark("name", s)` | A named moment: a sound, a contact, a state change. |
 
 - `axis` and `dir` are `x`, `-y`, `"z"` or a vector, in scene axes. Values are relative to the modelled pose and hold before the first and after the last key.
@@ -74,6 +75,10 @@ anim("open")
 - It turns the shortest way from its rest pose, relative to its parent, so it does not roll about its own length.
 - The target must not move with the part that aims at it.
 
+### Swapping parts
+
+A red lamp core turns green, a cartridge leaves the magazine: `hide("CoreRed", 0.5) | show("CoreGreen", 0.5)`. Several of them on one part go in order of time. Everything parented to the part goes with it, and hidden parts do not collide. At rest both parts are drawn, so model the second one a little smaller inside the first. In the file it is a `STEP` channel that sets the scale of the node to 0 or 1.
+
 ### In the GLB
 
 - Export the scene (`--scene`): a single-part file has no animations.
@@ -106,11 +111,13 @@ schnapps look --anim unlock --time 0.5 --anim open --time 0.4 -o pose.png box.sc
 
 ```
 anim 'open' 1.5 s: 3 pair(s) collide, deepest first
+  moves: turn Latch 0..130 deg to 130 at 0.3 s, turn Lid 0..112 deg to 105 at 1.3 s
   Body<->Lid: 0.0126 m deep at 0.70 s, from 0.40 s
   Body<->Hook: modelled 0.0030 m into each other, 0.0052 deep at 0.90 s, deeper from 0.55 s
   Body<->Rail: modelled 0.0025 m into each other and dragged 0.0300 along by 1.00 s
 ```
 
+- **`moves`** gives the smallest, largest and last value of every motion. A key list that lost its tail shows here.
 - **Step.** A pair that can touch is looked at again and again until nothing that can touch moves more than 1 mm between two looks, or a third of the wall if that is less. A fast part cannot jump over a thin one. The wall is the mean one, `2 * volume / area`.
 - **Limit.** 0.5 mm deeper than at rest, or a third of the wall if that is less.
 - **Depth** is measured to the nearest surface, so it is at most half of a wall that a part goes through.

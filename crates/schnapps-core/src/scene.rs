@@ -1854,7 +1854,12 @@ impl Scene {
         let own = self.motions(clip, t);
         for (name, entry) in &self.parts {
             if let Some(trs) = carried(&own, &self.node_path(name)) {
-                let mesh = trs.transform_mesh(&entry.mesh);
+                let mut mesh = trs.rigid().transform_mesh(&entry.mesh);
+                if trs.scale[0] == 0.0 {
+                    // Hidden: a point inside itself draws nothing and leaves the framing alone.
+                    let centre = mesh.aabb().center();
+                    mesh.verts.fill(centre);
+                }
                 let bb = mesh.aabb();
                 let inv = MeshInvariants {
                     bbox_min: bb.min.to_array(),
@@ -1868,7 +1873,8 @@ impl Scene {
         for (name, list) in &self.instances {
             for (to, from) in out.instances.get_mut(name).into_iter().flatten().zip(list) {
                 if let Some(trs) = from.group.as_deref().and_then(|g| carried(&own, g)) {
-                    to.trs = trs.compose(&from.trs).unwrap_or(from.trs);
+                    to.trs = trs.rigid().compose(&from.trs).unwrap_or(from.trs);
+                    to.trs.scale = [0, 1, 2].map(|i| to.trs.scale[i] * trs.scale[i]);
                 }
             }
         }
@@ -1892,15 +1898,16 @@ impl Scene {
         for (part, at) in self.aims(clip).unwrap_or_default() {
             let path = self.part_node_path(part);
             let above = path.rsplit_once('/').and_then(|(up, _)| carried(&own, up)).unwrap_or(Trs::IDENTITY);
-            let target = carried(&own, &self.part_node_path(at)).unwrap_or(Trs::IDENTITY);
+            let target = carried(&own, &self.part_node_path(at)).unwrap_or(Trs::IDENTITY).rigid();
             let (from, to) = (pivot(part), pivot(at));
             // Neither pivot moves when its own part turns, so two parts may aim at each other.
-            let hub = own.get(&path).map_or(from, |slide| slide.apply_point(from));
+            let slide = own.get(&path).copied().unwrap_or(Trs::IDENTITY);
+            let hub = slide.rigid().apply_point(from);
             let goal = Trs { translation: target.apply_point(to).to_array(), ..target }.relative_to_rigid(&above);
             let [x, y, z, _] = goal.rotation;
             let rotation = crate::anim::shortest_turn(to - from, Vec3::from_array(goal.translation) - hub, Vec3::new(x, y, z));
             let turn = Trs { rotation, ..Trs::IDENTITY };
-            own.insert(path, Trs { translation: (hub - turn.apply_point(from)).to_array(), ..turn });
+            own.insert(path, Trs { translation: (hub - turn.apply_point(from)).to_array(), rotation, scale: slide.scale });
         }
         own
     }
@@ -1961,7 +1968,7 @@ impl Scene {
             let own = self.motions(clip, clip.length() * i as f64 / steps);
             for (path, corners) in &boxes {
                 match carried(&own, path) {
-                    Some(trs) => pts.extend(corners.map(|p| trs.apply_point(p))),
+                    Some(trs) => pts.extend(corners.map(|p| trs.rigid().apply_point(p))),
                     None if i == 0 => pts.extend(corners),
                     None => {}
                 }
@@ -1998,16 +2005,17 @@ impl Scene {
             })
             .collect();
         let still = (Trs::IDENTITY.rotation_mat3(), Vec3::ZERO);
-        let mut seen: HashMap<u64, Vec<Pose>> = HashMap::new();
-        // Pose of node `b` as node `a` sees it at `t`.
-        let mut pose = |a: Option<usize>, b: Option<usize>, t: f64| -> Pose {
+        let mut seen: HashMap<u64, Vec<(Pose, bool)>> = HashMap::new();
+        // Pose of node `b` as node `a` sees it at `t`, and whether both are shown.
+        let mut pose = |a: Option<usize>, b: Option<usize>, t: f64| -> (Pose, bool) {
             let all = seen.entry(t.to_bits()).or_insert_with(|| {
                 let own = self.motions(clip, t);
                 let world = movers.iter().map(|m| carried(&own, m).unwrap_or(Trs::IDENTITY));
-                world.map(|w| (w.rotation_mat3(), Vec3::from_array(w.translation))).collect()
+                world.map(|w| ((w.rotation_mat3(), Vec3::from_array(w.translation)), w.scale[0] > 0.0)).collect()
             });
-            let of = |m: Option<usize>| m.map_or(still, |m| all[m]);
-            seen_from(&of(a), &of(b))
+            let of = |m: Option<usize>| m.map_or((still, true), |m| all[m]);
+            let ((a, a_shown), (b, b_shown)) = (of(a), of(b));
+            (seen_from(&a, &b), a_shown && b_shown)
         };
         let moments = clip.moments();
         let mut out = ClipHits::default();
@@ -2039,13 +2047,16 @@ impl Scene {
                         }
                     }
                 };
-                look(0.0, &pose(*mover_a, *mover_b, 0.0));
+                let (start, shown) = pose(*mover_a, *mover_b, 0.0);
+                if shown {
+                    look(0.0, &start);
+                }
                 let mut spans: VecDeque<(f64, f64, bool)> = moments.windows(2).map(|w| (w[0], w[1], true)).collect();
                 let (mut looks, mut last, mut gap) = (0, 0.0, 0.0_f64);
                 while let Some((t0, t1, whole)) = spans.pop_front() {
                     let t = 0.5 * (t0 + t1);
-                    let [p0, mid, p1] = [t0, t, t1].map(|t| pose(*mover_a, *mover_b, t));
-                    let reach = a.reach(b, &mid, [&p0, &p1]);
+                    let [(p0, _), (mid, shown), (p1, _)] = [t0, t, t1].map(|t| pose(*mover_a, *mover_b, t));
+                    let reach = if shown { a.reach(b, &mid, [&p0, &p1]) } else { 0.0 };
                     if reach == 0.0 {
                         continue;
                     }
@@ -2120,7 +2131,7 @@ impl Scene {
         let check = |track: &Track| -> Result<(), String> {
             let name = &track.part;
             let (hinged, add) = find(name)?;
-            if !hinged && !matches!(track.motion, Motion::Slide(_)) {
+            if !hinged && matches!(track.motion, Motion::Turn(_) | Motion::Aim(_)) {
                 return Err(format!("'{name}' has no hinge to turn about; add {add}"));
             }
             if let Motion::Aim(at) = &track.motion {
@@ -3650,10 +3661,13 @@ fn is_under(path: &str, root: &str) -> bool {
 }
 
 /// World motion of a node: its own on top of every part above it on `path`. `None` = nothing moves it.
+/// Scale 0 = hidden, itself or with a part above it.
 fn carried(own: &BTreeMap<String, Trs>, path: &str) -> Option<Trs> {
     let ends = path.match_indices('/').map(|(i, _)| i).chain([path.len()]);
-    ends.filter_map(|end| own.get(&path[..end]))
-        .fold(None, |above: Option<Trs>, m| Some(above.and_then(|a| a.compose(m)).unwrap_or(*m)))
+    ends.filter_map(|end| own.get(&path[..end])).copied().reduce(|above, m| {
+        let moved = above.rigid().compose(&m.rigid()).unwrap_or(m);
+        Trs { scale: [above.scale[0] * m.scale[0]; 3], ..moved }
+    })
 }
 
 /// Y-up script coordinates (glTF: +Y up, front +Z) to Schnapps's Z-up (front -Y): `(x, -z, y)`,

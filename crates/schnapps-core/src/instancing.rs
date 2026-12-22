@@ -169,6 +169,11 @@ impl Trs {
         Self::from_mat3_translation(l, t)
     }
 
+    /// Without its scale, which is 0 while a clip hides a part.
+    pub(crate) fn rigid(&self) -> Self {
+        Self { scale: [1.0; 3], ..*self }
+    }
+
     /// Express a world placement in a rigid parent's coordinates. Only the
     /// rotation and translation change, even for nonuniformly scaled instances.
     pub(crate) fn relative_to_rigid(mut self, parent: &Self) -> Self {

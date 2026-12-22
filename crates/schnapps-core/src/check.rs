@@ -216,6 +216,7 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
             (0, _) => format!("{head} no collision found, but not every step was checked"),
             (n, _) => format!("{head} {n} pair(s) collide, deepest first"),
         });
+        lines.push(format!("  moves: {}", clip.tracks.iter().map(|t| t.range()).collect::<Vec<_>>().join(", ")));
         lines.extend(found.hits.iter().take(4).map(|h| match h.drag {
             None if h.rest > 0.0 => format!("  {}<->{}: modelled {:.4} {unit} into each other, {:.4} deep at {:.2} s, deeper from {:.2} s", h.a, h.b, h.rest, h.depth, h.time, h.from),
             None => format!("  {}<->{}: {:.4} {unit} deep at {:.2} s, from {:.2} s", h.a, h.b, h.depth, h.time, h.from),

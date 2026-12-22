@@ -48,6 +48,9 @@ impl Glb {
         let anim = &self.json["animations"][clip];
         for c in anim["channels"].as_array().unwrap().iter().filter(|c| c["target"]["node"] == node) {
             let s = &anim["samplers"][c["sampler"].as_u64().unwrap() as usize];
+            if c["target"]["path"] == "scale" {
+                continue;
+            }
             assert_eq!(s["interpolation"], "LINEAR");
             let (times, vals) = (self.floats(&s["input"]), self.floats(&s["output"]));
             assert_eq!(times.len(), vals.len());
@@ -412,6 +415,46 @@ fn followers_keep_the_ratio_at_every_moment() {
 }
 
 #[test]
+fn a_part_is_swapped_for_another_at_a_moment() {
+    let mut s = chest();
+    s.set_part("Wall", block([1.0, 0.1, 1.0], [0.4, -1.0, 1.0])).unwrap();
+    let mut clip = Animation { name: "swap".into(), tracks: vec![slide("Lid", -Vec3::Y, &[(0.0, 0.0), (1.0, 1.0)])], ..Default::default() };
+    clip.show("Knob".into(), 0.5, false).unwrap();
+    clip.show("Lid".into(), 0.75, true).unwrap();
+    clip.show("Knob".into(), 0.9, true).unwrap();
+    assert!(clip.show("Knob".into(), 0.9, false).unwrap_err().contains("'Knob' already changes at 0.9 s"));
+    assert!(clip.show("Knob".into(), -1.0, false).unwrap_err().contains("0 s or later"));
+    s.set_animation(clip.clone()).unwrap();
+    // The lid takes everything on it along.
+    let size = |t: f64, part: &str| s.posed("swap", t).unwrap().get_part(part).unwrap().aabb().size().len();
+    for (t, lid, knob) in [(0.0, false, false), (0.6, false, false), (0.8, true, false), (0.95, true, true)] {
+        assert_eq!((size(t, "Lid") > 0.0, size(t, "Knob") > 0.0, size(t, "Latch") > 0.0), (lid, knob, lid), "{t} s");
+    }
+    let glb = Glb::read(&s.export_scene_glb_bytes(true).unwrap());
+    let anim = &glb.json["animations"][0];
+    let scales: Vec<_> = anim["channels"].as_array().unwrap().iter().filter(|c| c["target"]["path"] == "scale").collect();
+    assert_eq!(scales.len(), 2);
+    let sampler = &anim["samplers"][scales[0]["sampler"].as_u64().unwrap() as usize];
+    assert_eq!((&scales[0]["target"]["node"], &sampler["interpolation"]), (&serde_json::json!(glb.node("Knob")), &serde_json::json!("STEP")));
+    assert_eq!(glb.floats(&sampler["output"]), [[1.0; 3], [0.0; 3], [1.0; 3], [1.0; 3]]);
+    let times: Vec<f32> = glb.floats(&sampler["input"]).iter().map(|t| t[0] as f32).collect();
+    assert_eq!(times, [0.0, 0.5, 0.9, 1.0]);
+
+    // Parts collide only while they are shown: the lid front (y -0.5) meets the wall at 0.45 s.
+    let hits = s.clip_hits("swap").unwrap().hits;
+    let from = |b: &str| hits.iter().find(|h| h.b == "Wall" && h.a == b).map(|h| h.from);
+    assert!(from("Lid").unwrap() >= 0.75 && from("Knob").is_none_or(|t| t >= 0.9), "{hits:?}");
+    let still = |t: &str| {
+        let mut o = LookOptions { size: 64, ..Default::default() };
+        [("anim", "swap"), ("time", t)].iter().for_each(|(k, v)| o.set(k, v).unwrap());
+        look(&s, &o).unwrap()
+    };
+    assert_ne!(still("0.89").png, still("0.9").png);
+    let text = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
+    assert!(text.contains("  moves: slide Lid 0..1 to 1 at 1 s, hide Knob at 0.5 s, show Knob at 0.9 s, show Lid at 0.75 s"), "{text}");
+}
+
+#[test]
 fn a_group_of_gpu_instances_moves_as_one_node() {
     let mut s = chest();
     // One instance has the name of its group.
@@ -669,6 +712,7 @@ fn check_names_the_parts_a_clip_drives_into_each_other() {
     let text = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
     assert!(text.contains("anim 'bump' 1 s: 2 pair(s) collide") && text.contains("Door<->Wall: 0.2000 m deep at 0.50 s, from 0.30 s"), "{text}");
     assert!(text.contains("Door<->Rail: modelled 0.0500 m into each other and dragged 0.3000 along by 0.50 s"), "{text}");
+    assert!(text.contains("  moves: slide Door 0..0.5 to 0 at 1 s"), "{text}");
 }
 
 #[test]

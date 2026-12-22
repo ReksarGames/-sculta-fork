@@ -258,8 +258,8 @@ UV (fast, any faces= region): uvbox(scale=1,offset=,faces=) [cube projection by 
   uvrect: faces= defaults to all; without axis= each normal group (as uvbox picks per face) fills the cell, so box sides / both plate faces map the whole cell; axis= = one projection
 Godot: collider(part|"Part","convex"|"box"|"trimesh",only=true,faces=) adds node part_col-convcolonly|-colonly (same group+pivot, child of the part if an anim() moves it; only=false renames part to part-col|-convcol); rename(old,new); occluder(part|mesh|[meshes],name=) bake-only geometry: casts AO in bake_ao/bake_ao_tex, never exported, rendered or refined (a part moves out of the scene; del(name) removes it); load(path,parts=true[,frames=true]) keeps node names, groups, origins as pivots, materials
 Reference: refimage("sheet.png",view=left|right|front|back|top|bottom,crop=(x,y,w,h) px,size=(w_m,h_m) [one may be 0] | scale=px_per_m,center=(x,y,z),opacity=0.5,behind=true,rot=0 [deg CCW in view],flip=false) viewport-only traced image plane facing that ortho view (default centre: model bbox centre on that view's side); one per view; drawn by `schnapps render`, never exported/baked/linted; --no-ref hides
-Animation: anim("open",length=1.2,loop=false) | turn("Lid",axis=x,keys=[(s,deg),...],ease="linear"|"in"|"out"|"in_out") | slide("Latch",dir=(1,0,0),keys=[(s,dist),...]) | follow("Rail","Drawer",0.5) | aim("Cylinder",at="Rod") | mark("release",0.2) moves whole parts and group() paths from their rest pose, turn = about the pivot(...) or group pivot=, parent() children follow; scene .glb only (topic: anim)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor,bake_ao,bake_wear,bake_ao_tex,bake_normal) remesh(remesh,bisect,load) scene(group,parent,inst,decal_anchor) organic(blob,noise,vcolor by=) anim(anim,turn,slide,follow,aim,mark)"#;
+Animation: anim("open",length=1.2,loop=false) | turn("Lid",axis=x,keys=[(s,deg),...],ease="linear"|"in"|"out"|"in_out") | slide("Latch",dir=(1,0,0),keys=[(s,dist),...]) | follow("Rail","Drawer",0.5) | aim("Cylinder",at="Rod") | hide("LampOff",0.5) | show("LampOn",0.5) | mark("release",0.2) moves whole parts and group() paths from their rest pose, turn = about the pivot(...) or group pivot=, parent() children follow; scene .glb only (topic: anim)
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor,bake_ao,bake_wear,bake_ao_tex,bake_normal) remesh(remesh,bisect,load) scene(group,parent,inst,decal_anchor) organic(blob,noise,vcolor by=) anim(anim,turn,slide,follow,aim,show,hide,mark)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -288,6 +288,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "slide" => Some("slide(\"Latch\", dir=x|\"-x\"|(x,y,z), keys=[(seconds, distance[, ease]), ...], ease=\"linear\"|\"in\"|\"out\"|\"in_out\")"),
         "follow" => Some("follow(\"Rail\", \"Drawer\", 0.5) or follow(\"Needle\", \"Wheel\", ratio, axis=x|dir=x)"),
         "aim" => Some("aim(\"Cylinder\", at=\"Rod\")"),
+        "show" | "hide" => Some("show(\"LampOn\", seconds) | hide(\"LampOff\", seconds)"),
         "mark" => Some("mark(\"release\", seconds)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
@@ -372,6 +373,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Keys are (seconds, value) from the modelled rest pose, in rising time; the first and last values hold. `ease=\"linear\"|\"in\"|\"out\"|\"in_out\"` shapes every segment between keys\n\
              - `follow(\"Rail\", \"Drawer\", 0.5)` — repeats what the drawer does above this line, times the ratio. `axis=` or `dir=` turns one kind into another: `follow(\"Needle\", \"Wheel\", 0.3, axis=z)`, a screw `turn(\"Stem\", y, ...) | follow(\"Stem\", \"Stem\", 0.02/360, dir=y)`\n\
              - `aim(\"Cylinder\", at=\"Rod\")` — turns about its pivot to keep facing the pivot of the other part; both halves of a gas strut: `| aim(\"Cylinder\", at=\"Rod\") | aim(\"Rod\", at=\"Cylinder\")`, each with its own parent and end pivot\n\
+             - `hide(\"LampOff\", 0.5) | show(\"LampOn\", 0.5)` — swaps parts at a moment (each is the other way round before it). At rest both are drawn: model the second one inside the first\n\
              - Axes and directions are script axes at rest. A child (`| parent(\"Lid\")`) follows its parent and can move on its own too\n\
              - A group moves as one: `turn(\"cab/door\", ...)` with its full path, about the pivot of `group(\"cab/door\", [\"Panel\", \"Knob\"], pivot=(x,y,z))`; `slide()` needs no pivot. A part with that name comes first. Or animate one part and `parent()` the others to it\n\
              - `mark(\"release\", 0.2)` — a named moment for the game: `extras.schnapps.marks` of the glTF animation, next to `length` and `loop`\n\
