@@ -299,6 +299,118 @@ fn a_group_moves_about_its_pivot_with_everything_in_it() {
     }
 }
 
+/// The file must put every part where the preview does, `off` apart at most.
+fn assert_plays_within(s: &Scene, off: f64, parts: &[&str]) {
+    let glb = Glb::read(&s.export_scene_glb_bytes(false).unwrap());
+    let clip = &s.animations()[0];
+    for i in 0..=40 {
+        let t = clip.length() * i as f64 / 40.0;
+        let posed = s.posed(&clip.name, t).unwrap();
+        for part in parts {
+            let (got, want) = (glb.bounds(part, 0, t), posed.get_part(part).unwrap().aabb());
+            assert!((got.min - want.min).len() < off && (got.max - want.max).len() < off, "{part} at {t} s: {got:?} != {want:?}");
+        }
+    }
+}
+
+fn hinged(size: [f64; 3], at: Vec3, pivot: Vec3) -> schnapps_core::PolyMesh {
+    let mut m = block(size, at.to_array());
+    m.pivot = Some(Pivot::Point(pivot.to_array()));
+    m
+}
+
+/// Both halves of a gas strut between the body and the lid, 0.4 of its length from their own ends.
+fn add_strut(s: &mut Scene, low: Vec3, high: Vec3) {
+    s.set_part("Cylinder", hinged([0.1; 3], low.lerp(high, 0.4), low)).unwrap();
+    s.set_part("Rod", hinged([0.1; 3], high.lerp(low, 0.4), high)).unwrap();
+    s.set_part_parent("Cylinder", "Body").unwrap();
+    s.set_part_parent("Rod", "Lid").unwrap();
+}
+
+#[test]
+fn both_halves_of_a_strut_stay_in_line_while_the_lid_opens() {
+    let (low, high) = (Vec3::new(1.2, 0.3, 0.2), Vec3::new(1.2, -0.3, 1.05));
+    let mut s = chest();
+    add_strut(&mut s, low, high);
+    let tracks = vec![
+        Track::aim("Cylinder".into(), "Rod".into()),
+        turn("Lid", -Vec3::X, &[(0.0, 0.0), (1.0, 110.0), (1.5, 90.0)], Ease::InOut),
+        Track::aim("Rod".into(), "Cylinder".into()),
+    ];
+    s.set_animation(Animation { name: "open".into(), length: Some(2.0), tracks: tracks.clone(), ..Default::default() }).unwrap();
+    let lid = turn("Lid", -Vec3::X, &[(0.0, 0.0), (1.0, 110.0), (1.5, 90.0)], Ease::InOut);
+    for i in 0..=20 {
+        let t = i as f64 / 10.0;
+        let end = (high - HINGE).rotate_x(-lid.value(t).to_radians()) + HINGE;
+        let along = (end - low).normalized() * (0.4 * (high - low).len());
+        let posed = s.posed("open", t).unwrap();
+        for (part, want) in [("Cylinder", low + along), ("Rod", end - along)] {
+            let got = posed.get_part(part).unwrap().aabb().center();
+            assert!((got - want).len() < 1e-9, "{part} at {t} s: {got:?} != {want:?}");
+        }
+    }
+    assert_plays_within(&s, 5e-4, &["Lid", "Cylinder", "Rod"]);
+    let glb = Glb::read(&s.export_scene_glb_bytes(true).unwrap());
+    assert_eq!(glb.json["animations"][0]["channels"].as_array().unwrap().len(), 3);
+    let ends = |i: usize| glb.floats(&glb.json["animations"][0]["samplers"][i]["input"]).last().unwrap()[0];
+    assert_eq!([ends(0), ends(1), ends(2)], [2.0; 3]);
+
+    // On a turning body nothing changes inside the assembly, and aims follow renames.
+    let mut body = (**s.get_part("Body").unwrap()).clone();
+    body.pivot = Some(Pivot::Point([0.3, 0.1, 0.0]));
+    s.set_part("Body", body).unwrap();
+    s.rename_part_refs("Rod", "Lid");
+    assert!(s.export_scene_glb_bytes(true).unwrap_err().to_string().contains("'Lid' takes its turn from aim()"));
+    let mut tracks = tracks;
+    tracks[1] = turn("Body", Vec3::new(0.6, 0.0, 0.8), &[(0.0, 0.0), (1.0, 170.0)], Ease::Linear);
+    s.set_animation(Animation { name: "open".into(), tracks, ..Default::default() }).unwrap();
+    let mut alone = s.clone();
+    alone.set_animation(Animation { name: "open".into(), tracks: vec![turn("Body", Vec3::new(0.6, 0.0, 0.8), &[(0.0, 0.0), (1.0, 170.0)], Ease::Linear)], ..Default::default() }).unwrap();
+    for part in ["Cylinder", "Rod"] {
+        let at = |s: &Scene| s.posed("open", 0.7).unwrap().get_part(part).unwrap().aabb();
+        assert!(close(at(&s), at(&alone)), "{part}");
+    }
+}
+
+#[test]
+fn a_connecting_rod_aims_all_the_way_round() {
+    // Crank pin at (0, 1, 0) on a wheel about X, crosshead at (0, 5, 0): opposite after half a turn.
+    let mut s = Scene::new();
+    s.set_part("Wheel", hinged([0.2, 2.0, 2.0], Vec3::ZERO, Vec3::ZERO)).unwrap();
+    s.set_part("Link", hinged([0.1, 0.4, 0.1], Vec3::new(0.3, 2.0, 0.0), Vec3::new(0.3, 1.0, 0.0))).unwrap();
+    s.set_part("Head", hinged([0.2; 3], Vec3::new(0.3, 5.0, 0.0), Vec3::new(0.3, 5.0, 0.0))).unwrap();
+    s.set_part_parent("Link", "Wheel").unwrap();
+    s.set_part_group("Head", "slider").unwrap();
+    s.set_group_pivot("slider", Pivot::Point([0.3, 5.0, 0.0])).unwrap();
+    let tracks = vec![turn("Wheel", Vec3::X, &[(0.0, 0.0), (1.0, 180.0), (2.0, 540.0)], Ease::Linear), Track::aim("Link".into(), "slider".into())];
+    s.set_animation(Animation { name: "run".into(), tracks, ..Default::default() }).unwrap();
+    for (t, degrees) in [(0.0, 0.0), (0.5, 90.0), (1.0, 180.0), (1.5, 360.0), (1.75, 450.0)] {
+        let pin = Vec3::new(0.3, 1.0, 0.0).rotate_x(f64::to_radians(degrees));
+        let want = pin + (Vec3::new(0.3, 5.0, 0.0) - pin).normalized();
+        let bb = s.posed("run", t).unwrap().get_part("Link").unwrap().aabb();
+        assert!((bb.center() - want).len() < 1e-9 && (bb.size().x - 0.1).abs() < 1e-9, "{t} s: {bb:?}, centre {want:?}");
+    }
+    assert_plays_within(&s, 2e-3, &["Wheel", "Link"]);
+}
+
+#[test]
+fn followers_keep_the_ratio_at_every_moment() {
+    let mut s = chest();
+    let mut clip = open_clip();
+    clip.follow("Knob", "Latch", 0.5, None).unwrap();
+    clip.follow("Body", "Lid", -0.001, Some(Motion::Slide(Vec3::Z))).unwrap();
+    clip.follow("Lid", "Lid", 0.01, Some(Motion::Slide(Vec3::Y))).unwrap();
+    s.set_animation(clip.clone()).unwrap();
+    assert_plays_within(&s, 1e-3, &["Body", "Lid", "Knob", "Latch"]);
+    let value = |part: &str, dir: Vec3, t: f64| clip.tracks.iter().filter(|k| k.part == part && k.motion == Motion::Slide(dir)).map(|k| k.value(t)).sum::<f64>();
+    for t in [0.05, 0.15, 0.33, 0.9, 1.1] {
+        let lid = clip.tracks[1].value(t);
+        assert!((value("Knob", Vec3::X, t) - 0.5 * value("Latch", Vec3::X, t)).abs() < 1e-12);
+        assert!((value("Knob", Vec3::Z, t) - 0.5 * value("Latch", Vec3::Z, t)).abs() < 1e-12);
+        assert!((value("Body", Vec3::Z, t) + 0.001 * lid).abs() < 1e-9 && (value("Lid", Vec3::Y, t) - 0.01 * lid).abs() < 1e-9);
+    }
+}
+
 #[test]
 fn a_group_of_gpu_instances_moves_as_one_node() {
     let mut s = chest();

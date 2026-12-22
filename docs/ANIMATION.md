@@ -21,6 +21,8 @@ anim("open", length=1.5)
 | `anim("name", length=, loop=false)` | A clip. `length` defaults to the last key. A name ending in `-loop` means `loop=true`. |
 | `turn("Part", axis=, keys=[(s, deg), ...], ease=)` | Degrees about the pivot of the part or group. |
 | `slide("Part", dir=, keys=[(s, dist), ...], ease=)` | Model units along a direction. |
+| `follow("Part", "Leader", ratio, axis=, dir=)` | Repeats the turns and slides of another part, times `ratio`. |
+| `aim("Part", at="Target")` | Turns about its pivot to keep facing the pivot of another part. |
 | `mark("name", s)` | A named moment: a sound, a contact, a state change. |
 
 - `axis` and `dir` are `x`, `-y`, `"z"` or a vector, in scene axes. Values are relative to the modelled pose and hold before the first and after the last key.
@@ -42,10 +44,40 @@ group("cab/door", ["Panel", "Knob"], pivot=(0.4, 0, 0))
 anim("open") | turn("cab/door", axis=z, keys=[(0, 0), (0.8, 95)], ease="out")
 ```
 
+### Linked parts
+
+`follow()` keeps two parts in step. It copies what the leader does above that line, so write the motion of the leader first. A leader that only rides on its parent has no motion of its own to follow.
+
+```
+anim("pull")
+  | slide("Drawer", dir="-y", keys=[(0, 0), (0.8, 0.30)], ease="out")
+  | follow("Rail", "Drawer", 0.5)                      # the middle rail goes half as far
+anim("open_valve")
+  | turn("Wheel", axis=z, keys=[(0, 0), (2, 900)], ease="in_out")
+  | follow("Wheel", "Wheel", 0.02 / 360, dir=z)        # and rises 20 mm a turn, as on a thread
+  | follow("Needle", "Wheel", -0.3, axis=y)            # geared, about its own pivot and axis
+```
+
+With `axis=` or `dir=` one number drives the follower: the turn of the leader in degrees, or its slide if it does not turn.
+
+`aim()` is for struts, stays and connecting rods. The part turns so that its pivot keeps facing the pivot of the target as it does at rest. The target may be a part or a group, under any parent. Both halves of a gas strut aim at each other:
+
+```
+Cylinder = ... | pivot((0.2, 0.1, 0.05)) | parent("Body")
+Rod = ... | pivot((0.2, -0.1, 0.16)) | parent("Lid")
+anim("open")
+  | turn("Lid", axis="-x", keys=[(0, 0), (1.2, 100)], ease="in_out")
+  | aim("Cylinder", at="Rod") | aim("Rod", at="Cylinder")
+```
+
+- An aimed part takes its whole turn from `aim()`; it may still slide.
+- It turns the shortest way from its rest pose, relative to its parent, so it does not roll about its own length.
+- The target must not move with the part that aims at it.
+
 ### In the GLB
 
 - Export the scene (`--scene`): a single-part file has no animations.
-- One `LINEAR` channel per node and path. Easing is baked at 30 keys a second, because glTF has no named easing. A turn is split so that no step exceeds 120 degrees. Turns of one part that run at once are blended into one channel every 5 degrees, within 0.02 degrees of the exact pose.
+- One `LINEAR` channel per node and path. Easing is baked at 30 keys a second, because glTF has no named easing. A turn is split so that no step exceeds 120 degrees. Turns of one part that run at once are blended into one channel every 5 degrees, within 0.02 degrees of the exact pose. `follow()` and `aim()` become ordinary keys too, an aim within 0.02 degrees.
 - The `collider()` of a part that a clip moves is written as a child of that part, so it follows. At rest it stays in place. In a scene without clips it is a sibling, as before. Your own `parent("Lid_col-convcolonly", "Body")` wins, and so does a `turn()` or `slide()` of the collider itself. `group()` does not detach it.
 - Y-up conversion and the model unit apply to keys exactly as to nodes.
 - glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`.

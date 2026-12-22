@@ -1,7 +1,7 @@
 //! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
-use crate::anim::{Animation, ClipHit, ClipHits, Motion};
+use crate::anim::{Animation, ClipHit, ClipHits, Motion, Track};
 use crate::import::GlbImportWarnings;
 use crate::boolean::{
     boolean_op_certified, tool_nudge_warning, with_tool_nudge_report, BoolOp, OverlapCheck, ToolNudge,
@@ -1039,7 +1039,7 @@ impl Scene {
         for clip in &self.animations {
             self.check_animation(clip)?;
         }
-        let glb = crate::export::write_grouped_scene_glb(&nodes, self.parts.len(), self.unit, opts, &frames, &self.animations)
+        let glb = crate::export::write_grouped_scene_glb(&nodes, self.parts.len(), self.unit, opts, &frames, &self.clips_for_file())
             .map_err(SceneError::OpFailed)?;
         let extras: Vec<(&str, serde_json::Value)> = self
             .parts
@@ -1871,20 +1871,69 @@ impl Scene {
         }
     }
 
+    /// Finds the pivot of a part or group that a clip names.
+    fn pivots(&self, clip: &Animation) -> impl Fn(&str) -> Vec3 + '_ {
+        let group = |n: &String| !self.parts.contains_key(n);
+        let groups = clip.tracks.iter().any(|k| group(&k.part) || matches!(&k.motion, Motion::Aim(at) if group(at)));
+        let frames = if groups { self.group_transforms() } else { BTreeMap::new() };
+        move |name| match self.parts.get(name) {
+            Some(entry) => crate::export_opts::effective_pivot(&entry.mesh, &self.export_settings),
+            None => frames.get(name).map_or(Vec3::ZERO, |f| Vec3::from_array(f.translation)),
+        }
+    }
+
     /// Own motion of every part and group with a track, by its node path.
     fn motions(&self, clip: &Animation, t: f64) -> BTreeMap<String, Trs> {
-        let moves_groups = clip.tracks.iter().any(|k| !self.parts.contains_key(&k.part));
-        let frames = if moves_groups { self.group_transforms() } else { BTreeMap::new() };
-        clip.tracks
-            .iter()
-            .map(|k| {
-                let pivot = match self.parts.get(&k.part) {
-                    Some(entry) => crate::export_opts::effective_pivot(&entry.mesh, &self.export_settings),
-                    None => frames.get(k.part.as_str()).map_or(Vec3::ZERO, |f| Vec3::from_array(f.translation)),
-                };
-                (self.part_node_path(&k.part), clip.motion(&k.part, pivot, t))
-            })
-            .collect()
+        let pivot = self.pivots(clip);
+        let mut own: BTreeMap<String, Trs> = clip.tracks.iter().map(|k| (self.part_node_path(&k.part), clip.motion(&k.part, pivot(&k.part), t))).collect();
+        for (part, at) in self.aims(clip).unwrap_or_default() {
+            let path = self.part_node_path(part);
+            let above = path.rsplit_once('/').and_then(|(up, _)| carried(&own, up)).unwrap_or(Trs::IDENTITY);
+            let target = carried(&own, &self.part_node_path(at)).unwrap_or(Trs::IDENTITY);
+            let (from, to) = (pivot(part), pivot(at));
+            // Neither pivot moves when its own part turns, so two parts may aim at each other.
+            let hub = own.get(&path).map_or(from, |slide| slide.apply_point(from));
+            let goal = Trs { translation: target.apply_point(to).to_array(), ..target }.relative_to_rigid(&above);
+            let [x, y, z, _] = goal.rotation;
+            let rotation = crate::anim::shortest_turn(to - from, Vec3::from_array(goal.translation) - hub, Vec3::new(x, y, z));
+            let turn = Trs { rotation, ..Trs::IDENTITY };
+            own.insert(path, Trs { translation: (hub - turn.apply_point(from)).to_array(), ..turn });
+        }
+        own
+    }
+
+    /// The aimed parts of a clip and their targets, each after those that carry it or its target.
+    fn aims<'a>(&self, clip: &'a Animation) -> Result<Vec<(&'a str, &'a str)>, String> {
+        let aim = |t: &'a Track| match &t.motion {
+            Motion::Aim(at) => Some((t.part.as_str(), at.as_str())),
+            _ => None,
+        };
+        let mut left: Vec<(&str, &str)> = clip.tracks.iter().filter_map(aim).collect();
+        let mut out = Vec::new();
+        while !left.is_empty() {
+            let carries = |up: &str, n: &str| {
+                let (up, n) = (self.part_node_path(up), self.part_node_path(n));
+                up != n && is_under(&n, &up)
+            };
+            let Some(next) = left.iter().position(|(part, at)| !left.iter().any(|(up, _)| carries(up, part) || carries(up, at))) else {
+                let circle: Vec<String> = left.iter().map(|(part, at)| format!("'{part}' at '{at}'")).collect();
+                return Err(format!("aim() goes in a circle: {}; a target must not move with the part that aims at it", circle.join(", ")));
+            };
+            out.push(left.remove(next));
+        }
+        Ok(out)
+    }
+
+    /// The clips as the file gets them: with every aim turned into keys.
+    fn clips_for_file(&self) -> Vec<Animation> {
+        let mut clips = self.animations.clone();
+        for (clip, out) in self.animations.iter().zip(&mut clips) {
+            for track in out.tracks.iter_mut().filter(|t| matches!(t.motion, Motion::Aim(_))) {
+                let path = self.part_node_path(&track.part);
+                track.turned = crate::anim::turn_keys(&clip.moments(), |t| self.motions(clip, t)[&path].rotation);
+            }
+        }
+        clips
     }
 
     /// Box corners of the parts `keep` accepts at moments all along the clip, in the look
@@ -2035,6 +2084,9 @@ impl Scene {
             if track.part == old {
                 track.part = new.to_string();
             }
+            if let Motion::Aim(at) = &mut track.motion {
+                *at = renamed(std::mem::take(at));
+            }
         }
     }
 
@@ -2044,28 +2096,43 @@ impl Scene {
         if let Err(why) = clip.validate() {
             return fail(why);
         }
-        for track in &clip.tracks {
-            let name = &track.part;
-            let (hinged, add) = if let Some(entry) = self.parts.get(name) {
-                (entry.mesh.pivot.is_some() || self.export_settings.pivot != Pivot::Origin, "| pivot((x, y, z)) to the part".to_string())
+        // Whether a part or group has a pivot, and how to give it one.
+        let find = |name: &str| -> Result<(bool, String), String> {
+            if let Some(entry) = self.parts.get(name) {
+                Ok((entry.mesh.pivot.is_some() || self.export_settings.pivot != Pivot::Origin, "| pivot((x, y, z)) to the part".to_string()))
             } else if self.has_children_under(name) {
-                if let Some(part) = self.parts.keys().find(|p| self.part_node_path(p) == *name) {
-                    return fail(format!("'{name}' is the part '{part}'; use its name"));
+                if let Some(part) = self.parts.keys().find(|p| self.part_node_path(p) == name) {
+                    return Err(format!("'{name}' is the part '{part}'; use its name"));
                 }
                 let hinged = self.group_pivots.contains_key(name) || self.group_frames.contains_key(name);
-                (hinged, format!("pivot=(x, y, z) to group(\"{name}\", ...)"))
+                Ok((hinged, format!("pivot=(x, y, z) to group(\"{name}\", ...)")))
             } else if self.instances.contains_key(name) {
-                return fail(format!("'{name}' is a set of inst() copies, which cannot move one by one; make the moving one a part, or move a group of copies"));
+                Err(format!("'{name}' is a set of inst() copies, which cannot move one by one; make the moving one a part, or move a group of copies"))
             } else {
                 let groups: BTreeSet<&str> = self.placed_nodes().filter_map(|n| n.group).filter(|g| self.parts.keys().all(|p| self.part_node_path(p) != *g)).collect();
                 let groups = if groups.is_empty() { String::new() } else { format!("; groups: {}", groups.into_iter().collect::<Vec<_>>().join(", ")) };
-                return fail(format!("unknown part '{name}' (existing parts: {}{groups})", self.part_list_str()));
-            };
-            if matches!(track.motion, Motion::Turn(_)) && !hinged {
-                return fail(format!("'{name}' has no hinge to turn about; add {add}"));
+                Err(format!("unknown part '{name}' (existing parts: {}{groups})", self.part_list_str()))
             }
-        }
-        Ok(())
+        };
+        let check = |track: &Track| -> Result<(), String> {
+            let name = &track.part;
+            let (hinged, add) = find(name)?;
+            if !hinged && !matches!(track.motion, Motion::Slide(_)) {
+                return Err(format!("'{name}' has no hinge to turn about; add {add}"));
+            }
+            if let Motion::Aim(at) = &track.motion {
+                let (hinged, add) = find(at)?;
+                if !hinged {
+                    return Err(format!("'{at}' has no pivot to aim at; add {add}"));
+                }
+                let pivot = self.pivots(clip);
+                if (pivot(name) - pivot(at)).len() < 1e-9 {
+                    return Err(format!("'{name}' and '{at}' have the same pivot, so there is no direction to aim along"));
+                }
+            }
+            Ok(())
+        };
+        clip.tracks.iter().try_for_each(check).and_then(|()| self.aims(clip).map(drop)).or_else(fail)
     }
 
     /// Named meshes for the look renderer: parts in assignment order, then each instance set

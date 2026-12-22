@@ -79,6 +79,28 @@ anim("open") | turn("door", "-x", [(0,0),(1,170)])
 }
 
 #[test]
+fn linked_parts_move_together() {
+    let (s, text) = run(r#"
+Stay = cyl(0.004, 0.1, at=(0.19, 0.05, 0.12)) | pivot((0.19, 0.05, 0.07)) | parent("Body")
+Pin = cyl(0.004, 0.01, at=(0.19, 0.05, 0.2)) | pivot((0.19, 0.05, 0.2)) | parent("Lid")
+Needle = box(0.002, 0.002, 0.02, at=(0, -0.16, 0.1)) | pivot((0, -0.16, 0.09))
+anim("open") | turn("Lid", "-x", [(0, 0), (1, 90)], ease="in_out")
+  | aim(Stay, at="Pin")
+  | follow("Needle", "Lid", 2, axis=y)
+  | follow("Latch", "Lid", 0.09/360, dir=x)
+"#).unwrap();
+    assert!(text.contains("anim 'open' 1 s: turn Lid, aim Stay at Pin, turn Needle, slide Latch"), "{text}");
+    let posed = s.posed("open", 0.5).unwrap();
+    let centre = |part: &str| posed.get_part(part).unwrap().aabb().center();
+    // The lid is at 45 degrees, so the needle is at 90: from up to +X.
+    assert!((centre("Needle") - schnapps_core::math::Vec3::new(0.01, -0.16, 0.09)).len() < 1e-9, "{:?}", centre("Needle"));
+    assert!((centre("Latch").x - 0.09 / 8.0).abs() < 1e-9);
+    let from = schnapps_core::math::Vec3::new(0.19, 0.05, 0.07);
+    assert!((centre("Stay") - from).normalized().cross((centre("Pin") - from).normalized()).len() < 1e-9);
+    s.export_scene_glb_bytes(true).unwrap();
+}
+
+#[test]
 fn check_sees_fast_thin_and_modelled_in_collisions() {
     let wall = "Wall = box(0.2, 0.2, 0.002, at=(0, 0, 0.1))\n";
     let pin = "Pin = box(0.02, 0.02, 0.002) | pivot(\"center\")\n";
@@ -162,8 +184,24 @@ anim("a") | turn("door", x, [(0,0),(1,9)])"#, "'door' has no hinge to turn about
         (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], ease="bounce")"#, "unknown ease 'bounce' (linear, in, out, in_out)"),
         (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], easing="in")"#, "unknown keyword argument 'easing' (valid: part, axis, keys, ease)"),
         (r#"anim("a", length=0.5) | slide("Lid", x, [(0,0),(1,9)])"#, "after the end of the clip (0.5 s)"),
-        (r#"anim("a") | move(1,0,0)"#, "a clip takes turn(), slide() or mark(), not move()"),
+        (r#"anim("a") | move(1,0,0)"#, "a clip takes turn(), slide(), follow(), aim() or mark(), not move()"),
+        (r#"anim("a") | follow("Latch", "Lid", 2) | turn("Lid", x, [(0,0),(1,9)])"#, "'Lid' has no turn() or slide() above this line to follow (usage: follow("),
+        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)]) | follow("Lid", "Lid", 2)"#, "'Lid' follows itself; give dir="),
+        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)]) | follow("Latch", "Lid", 2)"#, "'Latch' has no hinge to turn about"),
+        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)]) | turn("Lid", y, [(0,0),(1,9)]) | follow("Latch", "Lid", 2, dir=x)"#, "'Lid' moves along several axes"),
+        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)]) | follow("Latch", "Lid", 2, axis=x, dir=x)"#, "not both"),
+        (r#"anim("a") | slide("Body", x, [(0,0),(1,9)]) | aim("Latch", at="Lid")"#, "'Latch' has no hinge to turn about; add | pivot((x, y, z))"),
+        (r#"anim("a") | slide("Body", x, [(0,0),(1,9)]) | aim("Lid", at="Body")"#, "'Body' has no pivot to aim at; add | pivot((x, y, z))"),
+        (r#"anim("a") | slide("Body", x, [(0,0),(1,9)]) | aim("Lid", at="Rod")"#, "unknown part 'Rod'"),
+        (r#"anim("a") | aim("Lid")"#, "missing at (usage: aim("),
+        (r#"Latch = Latch | pivot((0, -0.155, 0.2)) | parent("Lid")
+anim("a") | slide("Body", x, [(0,0),(1,9)]) | aim("Lid", at="Latch")"#, "aim() goes in a circle: 'Lid' at 'Latch'"),
+        (r#"Latch = Latch | pivot((0, 0.15, 0.2)) | parent("Body")
+anim("a") | slide("Body", x, [(0,0),(1,9)]) | aim("Lid", at="Latch")"#, "have the same pivot"),
+        (r#"Latch = Latch | pivot((0, -0.155, 0.2)) | parent("Body")
+anim("a") | aim("Lid", at="Latch") | turn("Lid", x, [(0,0),(1,9)])"#, "'Lid' takes its turn from aim()"),
         (r#"anim("a")"#, "nothing moves"),
+        (r#"anim("a") | aim("Lid", at="Latch")"#, "nothing moves"),
         (r#"anim("a-loop", loop=false) | slide("Lid", x, [(0,0),(1,9)])"#, "rename 'a-loop' or drop loop=false"),
         (r#"Lid = Lid | turn("Lid", x, [(0,0),(1,9)])"#, "belongs to a clip, not to a part"),
         (r#"anim(length=1) | mark("m", 0)"#, "missing clip name"),
@@ -184,7 +222,7 @@ anim("b") | slide("Nope", y, [(0,0),(2,9)])"#).unwrap_err();
 #[test]
 fn spec_lists_the_statements() {
     let topic = spec_topic("anim").unwrap();
-    for op in ["anim", "turn", "slide", "mark"] {
+    for op in ["anim", "turn", "slide", "follow", "aim", "mark"] {
         assert!(op_usage_hint(op).is_some() && topic.contains(&format!("{op}(")) && schnapps_lang::SPEC_PIPE.contains(&format!("{op}(")), "{op}");
     }
 }

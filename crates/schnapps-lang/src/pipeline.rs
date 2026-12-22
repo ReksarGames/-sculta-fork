@@ -989,7 +989,7 @@ fn attach_topic_usage_hint(name: &str, err: String) -> String {
 
 /// Positional slots that take an axis name (keyword `axis=` is handled for every builtin).
 fn is_axis_slot(fname: &str, i: usize) -> bool {
-    matches!((fname, i), ("mirror" | "align", 0) | ("turn" | "slide", 1) | ("cyl", 3) | ("pipe" | "hollow_cyl", 4) | ("deform", 1 | 2))
+    matches!((fname, i), ("mirror" | "align", 0) | ("turn" | "slide", 1) | ("follow", 3 | 4) | ("cyl", 3) | ("pipe" | "hollow_cyl", 4) | ("deform", 1 | 2))
 }
 
 fn is_reserved_constant(name: &str) -> bool {
@@ -1399,15 +1399,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `| turn(...)`, `| slide(...)` or `| mark(...)` on a clip.
+    /// `| turn(...)`, `| slide(...)` and the other statements of a clip.
     #[inline(never)]
     fn apply_anim_op(&self, clip: &mut schnapps_core::Animation, op: &str, pos: &[Val], kw: &HashMap<String, Val>, line: usize) -> Result<(), String> {
         let ctx = format!("line {line}: | {op}()");
         let slots: &[&str] = match op {
             "turn" => &["part", "axis", "keys", "ease"],
             "slide" => &["part", "dir", "keys", "ease"],
+            "follow" => &["part", "leader", "ratio", "axis", "dir"],
+            "aim" => &["part", "at"],
             "mark" => &["name", "time"],
-            _ => return Err(format!("{ctx}: a clip takes turn(), slide() or mark(), not {op}()")),
+            _ => return Err(format!("{ctx}: a clip takes turn(), slide(), follow(), aim() or mark(), not {op}()")),
         };
         check_allowed_kwargs(kw, slots, &ctx)?;
         check_positional_slots(pos.len(), slots, kw, &ctx)?;
@@ -1417,19 +1419,36 @@ impl<'a> Parser<'a> {
             clip.marks.push((need(0)?.as_str(&ctx)?.to_string(), need(1)?.as_num(&ctx)?));
             return Ok(());
         }
-        let part = match need(0)? {
+        let name = |v: &Val| match v {
             // A bare part name evaluates to its mesh: find the part that holds it.
             Val::Mesh(m) => self.scene.part_names().into_iter()
                 .find(|n| self.scene.get_part(n).is_ok_and(|a| Arc::ptr_eq(a, m)))
-                .ok_or_else(|| format!("{ctx}: this mesh is not a scene part; pass the part name, e.g. {op}(\"Lid\", ...)"))?,
-            v => v.as_str(&ctx)?.to_string(),
+                .ok_or_else(|| format!("{ctx}: this mesh is not a scene part; pass the part name, e.g. {op}(\"Lid\", ...)")),
+            v => v.as_str(&ctx).map(str::to_string),
         };
-        let dir = need(1)?;
-        // Face names (top, front) mean Z-up faces, so only axis letters and vectors are taken here.
-        if dir.as_str(&ctx).is_ok_and(|s| s.trim_start_matches(['+', '-']).len() != 1) {
-            return Err(format!("{ctx}: {} must be x, y, z, \"-x\", \"-y\", \"-z\" or a vector (x, y, z)", slots[1]));
+        let direction = |i: usize, v: &Val| {
+            // Face names (top, front) mean Z-up faces, so only axis letters and vectors are taken here.
+            if v.as_str(&ctx).is_ok_and(|s| s.trim_start_matches(['+', '-']).len() != 1) {
+                return Err(format!("{ctx}: {} must be x, y, z, \"-x\", \"-y\", \"-z\" or a vector (x, y, z)", slots[i]));
+            }
+            Ok(parse_dir_vec(v, &ctx)?.normalized())
+        };
+        let part = name(need(0)?)?;
+        if op == "aim" {
+            clip.tracks.push(schnapps_core::Track::aim(part, name(need(1)?)?));
+            return Ok(());
         }
-        let dir = parse_dir_vec(dir, &ctx)?.normalized();
+        if op == "follow" {
+            let motion = match (arg(3), arg(4)) {
+                (Some(_), Some(_)) => return Err(format!("{ctx}: give axis= to turn or dir= to slide, not both")),
+                (Some(v), _) => Some(schnapps_core::Motion::Turn(direction(3, v)?)),
+                (_, Some(v)) => Some(schnapps_core::Motion::Slide(direction(4, v)?)),
+                _ => None,
+            };
+            let ratio = arg(2).map_or(Ok(1.0), |v| v.as_num(&ctx))?;
+            return clip.follow(&part, &name(need(1)?)?, ratio, motion).map_err(|e| format!("{ctx}: {e}"));
+        }
+        let dir = direction(1, need(1)?)?;
         let motion = if op == "turn" { schnapps_core::Motion::Turn(dir) } else { schnapps_core::Motion::Slide(dir) };
         let wrong_keys = || format!("{ctx}: keys must be [(seconds, {0}), ...], or (seconds, {0}, \"in\") with an ease of its own", if op == "turn" { "degrees" } else { "distance" });
         let ease = |v: &Val| schnapps_core::Ease::parse(v.as_str(&ctx)?).map_err(|e| format!("{ctx}: {e}"));
@@ -5447,7 +5466,7 @@ impl<'a> Parser<'a> {
                 self.pending_parent = Some(parent.to_string());
                 Ok(mesh)
             }
-            "turn" | "slide" | "mark" => Err(format!("{ctx}: belongs to a clip, not to a part: anim(\"open\") | {op_name}(...)")),
+            "turn" | "slide" | "follow" | "aim" | "mark" => Err(format!("{ctx}: belongs to a clip, not to a part: anim(\"open\") | {op_name}(...)")),
             _ => Err(format!(
                 "{ctx}: unknown pipeline op '{op_name}'{}",
                 unknown_name_hint(op_name, PIPE_OP_NAMES)

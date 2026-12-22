@@ -19,12 +19,14 @@ const MAX_KEYS: usize = 100_000;
 pub const LOOP_SUFFIX: &str = "-loop";
 
 /// What a track does to its part or group, relative to the rest pose. Directions are unit vectors in scene axes.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Motion {
     /// Degrees about this axis through the pivot (right-hand rule).
     Turn(Vec3),
     /// Model units along this direction.
     Slide(Vec3),
+    /// Turns about the pivot so that this side of it keeps facing the pivot of this part or group.
+    Aim(String),
 }
 
 /// Easing of a segment between two keys.
@@ -65,15 +67,18 @@ pub struct Track {
     pub part: String,
     pub motion: Motion,
     keys: Vec<(f64, f64)>,
+    /// Turn of an aimed part as keys `(seconds, quaternion)`: filled in for the file only.
+    pub(crate) turned: Vec<(f64, [f64; 4])>,
 }
 
 impl Track {
     /// Check `keys`, `(seconds, value, ease of the segment that ends here)`, and bake easing and
     /// long turns into them.
     pub fn new(part: String, motion: Motion, keys: &[(f64, f64, Ease)]) -> Result<Self, String> {
-        let (Motion::Turn(d) | Motion::Slide(d)) = motion;
-        if !d.is_finite() || (d.len() - 1.0).abs() > 1e-6 {
-            return Err("the direction must not be zero".into());
+        if let Motion::Turn(d) | Motion::Slide(d) = motion {
+            if !d.is_finite() || (d.len() - 1.0).abs() > 1e-6 {
+                return Err("the direction must not be zero".into());
+            }
         }
         let Some(&(t, v, _)) = keys.first() else {
             return Err("keys needs at least one (seconds, value) pair".into());
@@ -109,7 +114,12 @@ impl Track {
         if let Some(w) = baked.windows(2).find(|w| w[1].0 as f32 <= w[0].0 as f32) {
             return Err(format!("keys near {} s are too close together", w[0].0));
         }
-        Ok(Self { part, motion, keys: baked })
+        Ok(Self { part, motion, keys: baked, turned: Vec::new() })
+    }
+
+    /// `part` turns about its pivot so that it keeps pointing at the pivot of `at`.
+    pub fn aim(part: String, at: String) -> Self {
+        Self { part, motion: Motion::Aim(at), keys: vec![(0.0, 0.0)], turned: Vec::new() }
     }
 
     /// Degrees or model units at time `t`; the first and last keys hold outside their range.
@@ -152,12 +162,42 @@ impl Animation {
         self.length.unwrap_or_else(|| ends.fold(0.0, f64::max))
     }
 
-    /// Motion of `part` itself at `t` (without its parents), in scene coordinates.
+    /// `part` repeats what `leader` does in this clip so far, times `ratio`. With `motion` it turns
+    /// or slides that way instead: a needle geared to a wheel, a screw that rises as it turns.
+    pub fn follow(&mut self, part: &str, leader: &str, ratio: f64, motion: Option<Motion>) -> Result<(), String> {
+        let of = |turns: bool| self.tracks.iter().filter(move |t| t.part == leader && t.turns() == turns && !matches!(t.motion, Motion::Aim(_)));
+        let mut led: Vec<&Track> = of(true).chain(of(false)).collect();
+        let Some(first) = led.first().copied() else {
+            return Err(format!("'{leader}' has no turn() or slide() above this line to follow"));
+        };
+        if motion.is_some() {
+            // One number drives it: the turn of the leader, or its slide if it does not turn.
+            led.retain(|t| t.turns() == first.turns());
+            if led.iter().any(|t| t.motion != first.motion) {
+                return Err(format!("'{leader}' moves along several axes; write its turns or slides about one axis to follow it"));
+            }
+        }
+        if part == leader && motion.as_ref().is_none_or(|m| matches!(m, Motion::Turn(_)) == first.turns()) {
+            return Err(format!("'{part}' follows itself; give dir= to slide as it turns, or axis= to turn as it slides"));
+        }
+        let new: Result<Vec<Track>, String> = led
+            .into_iter()
+            .map(|t| {
+                let keys: Vec<_> = t.keys.iter().map(|k| (k.0, k.1 * ratio, Ease::Linear)).collect();
+                Track::new(part.to_string(), motion.clone().unwrap_or_else(|| t.motion.clone()), &keys)
+            })
+            .collect();
+        self.tracks.extend(new?);
+        Ok(())
+    }
+
+    /// Motion of `part` itself at `t` (without its parents and its aim), in scene coordinates.
     pub(crate) fn motion(&self, part: &str, pivot: Vec3, t: f64) -> Trs {
         let (mut rotation, mut slide) = ([0.0, 0.0, 0.0, 1.0], Vec3::ZERO);
         for track in self.tracks.iter().filter(|k| k.part == part) {
             let v = track.value(t);
             match track.motion {
+                Motion::Aim(_) => {}
                 // Later turns carry the earlier ones: every axis is a fixed scene axis.
                 Motion::Turn(a) => {
                     let (s, c) = (v.to_radians() * 0.5).sin_cos();
@@ -209,9 +249,10 @@ impl Animation {
 
     /// One line for the eval report.
     pub fn summary(&self) -> String {
-        let moves = self.tracks.iter().map(|t| match t.motion {
+        let moves = self.tracks.iter().map(|t| match &t.motion {
             Motion::Turn(_) => format!("turn {}", t.part),
             Motion::Slide(_) => format!("slide {}", t.part),
+            Motion::Aim(at) => format!("aim {} at {at}", t.part),
         });
         let marks = self.marks.iter().map(|(name, t)| format!("mark {name} {t} s"));
         let all: Vec<String> = moves.chain(marks).collect();
@@ -229,7 +270,7 @@ impl Animation {
         if self.name.trim().is_empty() {
             return Err("a clip needs a name".into());
         }
-        if self.tracks.is_empty() {
+        if self.tracks.iter().all(|t| matches!(t.motion, Motion::Aim(_))) {
             return Err("nothing moves; add | turn(...) or | slide(...)".into());
         }
         if !(length.is_finite() && length > 0.0) {
@@ -242,12 +283,54 @@ impl Animation {
             if t.turns() {
                 self.turn_times(&t.part)?;
             }
+            let aimed = matches!(t.motion, Motion::Aim(_));
+            if aimed && self.tracks.iter().filter(|o| o.part == t.part && !matches!(o.motion, Motion::Slide(_))).count() > 1 {
+                return Err(format!("'{}' takes its turn from aim(); drop its other turn() or aim()", t.part));
+            }
         }
         match self.marks.iter().find(|(_, t)| !(0.0..=length).contains(t)) {
             Some((name, t)) => Err(format!("mark '{name}' at {t} s is outside the clip (0..{length} s)")),
             None => Ok(()),
         }
     }
+}
+
+/// The shortest turn from direction `a` to `b`. Half a turn goes about `axis`, as near as it can.
+pub(crate) fn shortest_turn(a: Vec3, b: Vec3, axis: Vec3) -> [f64; 4] {
+    let (a, b) = (a.normalized(), b.normalized());
+    let (mut v, mut w) = (a.cross(b), 1.0 + a.dot(b));
+    if w < 1e-9 {
+        let side = |d: Vec3| d - a * a.dot(d);
+        v = [axis, Vec3::X, Vec3::Y].map(side).into_iter().find(|s| s.len() > 1e-3).unwrap_or(Vec3::Z);
+        w = 0.0;
+    }
+    let len = (v.len_sq() + w * w).sqrt();
+    [v.x / len, v.y / len, v.z / len, w / len]
+}
+
+/// Keys of the turn `at(t)`, at `times` and as many moments between them as it takes to play it
+/// within 0.02 degrees.
+pub(crate) fn turn_keys(times: &[f64], at: impl Fn(f64) -> [f64; 4]) -> Vec<(f64, [f64; 4])> {
+    let dot = |a: &[f64; 4], b: &[f64; 4]| (0..4).map(|i| a[i] * b[i]).sum::<f64>();
+    let mut out = vec![(times[0], at(times[0]))];
+    let mut todo: Vec<(f64, [f64; 4])> = times[1..].iter().rev().map(|&t| (t, at(t))).collect();
+    while let Some(&(t1, q1)) = todo.last() {
+        let (t0, q0) = out[out.len() - 1];
+        // The same turn has two signs; players expect the nearer one.
+        let q1 = if dot(&q0, &q1) < 0.0 { q1.map(|x| -x) } else { q1 };
+        let (t, half) = (0.5 * (t0 + t1), [0, 1, 2, 3].map(|i| q0[i] + q1[i]));
+        let q = at(t);
+        // cos(0.01 degrees) = 1 - 1.5e-8: half the angle between two turns.
+        if t1 - t0 > 1e-4 && dot(&q, &half).abs() < (1.0 - 1.5e-8) * dot(&half, &half).sqrt() {
+            todo.push((t, q));
+        } else {
+            todo.pop();
+            if t1 as f32 > t0 as f32 {
+                out.push((t1, q1));
+            }
+        }
+    }
+    out
 }
 
 /// The turn `b`, then the turn `a`.
@@ -340,7 +423,8 @@ pub(crate) fn write_gltf(
         };
         for (i, track) in clip.tracks.iter().enumerate() {
             // Turns of one part share a channel, and so do its slides: written at the first of them.
-            let same = |t: &&Track| t.part == track.part && t.turns() == track.turns();
+            let kind = std::mem::discriminant(&track.motion);
+            let same = |t: &&Track| t.part == track.part && std::mem::discriminant(&t.motion) == kind;
             if clip.tracks[..i].iter().any(|t| same(&t)) {
                 continue;
             }
@@ -350,25 +434,27 @@ pub(crate) fn write_gltf(
             let q = [0, 1, 2, 3].map(|i| rest("rotation", i, if i == 3 { 1.0 } else { 0.0 }));
             // Scene axes in the parent's space.
             let into_parent = quat_mul(q, [-world[0], -world[1], -world[2], world[3]]);
+            let turned = |[x, y, z, w]: [f64; 4]| {
+                let v = axes(Vec3::new(x, y, z));
+                quat_mul(quat_mul(into_parent, [v.x, v.y, v.z, w]), world).map(|x| x as f32)
+            };
             match track.motion {
                 Motion::Turn(_) => {
                     let mut times = clip.turn_times(&track.part).map_err(fail)?;
                     hold(&mut times);
-                    let data: Vec<f32> = times
-                        .iter()
-                        .flat_map(|&t| {
-                            let [x, y, z, w] = clip.motion(&track.part, Vec3::ZERO, t).rotation;
-                            let v = axes(Vec3::new(x, y, z));
-                            quat_mul(quat_mul(into_parent, [v.x, v.y, v.z, w]), world).map(|x| x as f32)
-                        })
-                        .collect();
+                    let data: Vec<f32> = times.iter().flat_map(|&t| turned(clip.motion(&track.part, Vec3::ZERO, t).rotation)).collect();
+                    add(node, "rotation", &times, &data);
+                }
+                Motion::Aim(_) => {
+                    let (times, turns): (Vec<f64>, Vec<_>) = track.turned.iter().copied().unzip();
+                    let data: Vec<f32> = turns.into_iter().flat_map(turned).collect();
                     add(node, "rotation", &times, &data);
                 }
                 Motion::Slide(_) => {
                     let slides: Vec<(&Track, Vec3)> = clip.tracks.iter().filter(same)
-                        .map(|t| {
-                            let (Motion::Turn(d) | Motion::Slide(d)) = t.motion;
-                            (t, axes(d).mul_mat3(&quat_to_mat3(into_parent)) * unit)
+                        .filter_map(|t| match t.motion {
+                            Motion::Slide(d) => Some((t, axes(d).mul_mat3(&quat_to_mat3(into_parent)) * unit)),
+                            _ => None,
                         })
                         .collect();
                     let mut times: Vec<f64> = slides.iter().flat_map(|(t, _)| t.keys.iter().map(|k| k.0)).collect();
