@@ -1380,8 +1380,8 @@ impl<'a> Parser<'a> {
         if let Some(g) = group {
             self.scene.set_part_group(new, &g).map_err(|e| format!("{ctx}: {e}"))?;
         }
+        self.scene.rename_part_refs(old, new);
         self.scene.remove_part(old).map_err(|e| format!("{ctx}: {e}"))?;
-        self.scene.rename_animated_part(old, new);
         self.vars.remove(old);
         Ok(())
     }
@@ -3583,6 +3583,9 @@ impl<'a> Parser<'a> {
                 self.scene.set_part(name.clone(), col).map_err(|e| self.map_scene_err(&ctx, e))?;
                 if let Some(g) = group {
                     self.scene.set_part_group(&name, &g).map_err(|e| format!("{ctx}: {e}"))?;
+                }
+                if name != part {
+                    self.scene.set_collider_part(&name, &part);
                 }
                 return Ok(Val::Str(name));
             }

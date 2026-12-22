@@ -157,6 +157,7 @@ struct SceneSnapshot {
     occluders: BTreeMap<String, Arc<PolyMesh>>,
     refimages: BTreeMap<String, crate::render::look::RefImage>,
     animations: Vec<Animation>,
+    collider_parts: BTreeMap<String, String>,
     scalars: BTreeMap<String, f64>,
     consumed_operands: BTreeSet<String>,
     part_order: Vec<String>,
@@ -210,6 +211,8 @@ pub struct Scene {
     /// renderer, never exported, baked or linted.
     refimages: BTreeMap<String, crate::render::look::RefImage>,
     animations: Vec<Animation>,
+    /// The part each `collider()` node was made for, until `parent()` puts it elsewhere.
+    collider_parts: BTreeMap<String, String>,
     scalars: BTreeMap<String, f64>,
     consumed_operands: BTreeSet<String>,
     /// Live part names in assignment order, newest last.
@@ -268,6 +271,7 @@ impl Scene {
             occluders: BTreeMap::new(),
             refimages: BTreeMap::new(),
             animations: Vec::new(),
+            collider_parts: BTreeMap::new(),
             scalars: BTreeMap::new(),
             consumed_operands: BTreeSet::new(),
             part_order: Vec::new(),
@@ -980,13 +984,14 @@ impl Scene {
             .values()
             .map(|entry| crate::export_opts::prepare_part(&entry.mesh, &self.export_settings))
             .collect();
+        let groups: Vec<Option<String>> = self.parts.keys().map(|name| self.node_group(name)).collect();
         let mut nodes: Vec<SceneExportNode<'_>> = Vec::with_capacity(
             self.parts.len() + self.instances.values().map(Vec::len).sum::<usize>(),
         );
-        for (name, (mesh, pivot)) in self.parts.keys().zip(&prepared) {
+        for ((name, group), (mesh, pivot)) in self.parts.keys().zip(&groups).zip(&prepared) {
             nodes.push(SceneExportNode {
                 name: name.as_str(),
-                group: self.part_groups.get(name).map(String::as_str),
+                group: group.as_deref(),
                 mesh,
                 trs: Trs::from_translation(*pivot),
             });
@@ -1021,7 +1026,7 @@ impl Scene {
             .keys()
             .zip(&prepared)
             .map(|(name, (_, pivot))| (self.part_node_path(name), *pivot))
-            .filter(|(path, _)| self.has_children_under(path))
+            .filter(|(path, _)| self.has_children_under(path) || groups.iter().flatten().any(|g| g == path))
             .collect();
         let mut frames = self.group_transforms();
         for (path, pivot) in &part_paths {
@@ -1301,6 +1306,7 @@ impl Scene {
             occluders: self.occluders.clone(),
             refimages: self.refimages.clone(),
             animations: self.animations.clone(),
+            collider_parts: self.collider_parts.clone(),
             scalars: self.scalars.clone(),
             consumed_operands: self.consumed_operands.clone(),
             part_order: self.part_order.clone(),
@@ -1321,6 +1327,7 @@ impl Scene {
         self.occluders = snap.occluders;
         self.refimages = snap.refimages;
         self.animations = snap.animations;
+        self.collider_parts = snap.collider_parts;
         self.scalars = snap.scalars;
         self.consumed_operands = snap.consumed_operands;
         self.part_order = snap.part_order;
@@ -1733,6 +1740,7 @@ impl Scene {
         let removed_inst = self.instances.remove(name).is_some();
         let removed_occ = self.occluders.remove(name).is_some();
         self.part_groups.remove(name);
+        self.collider_parts.retain(|collider, part| collider != name && part != name);
         self.consumed_operands.remove(name);
         let mut removed = removed_part || removed_inst || removed_occ;
         if !removed {
@@ -1842,7 +1850,7 @@ impl Scene {
     pub(crate) fn pose_into(&self, out: &mut Self, clip: &Animation, t: f64) {
         let own = self.motions(clip, t);
         for (name, entry) in &self.parts {
-            if let Some(trs) = carried(&own, &self.part_node_path(name)) {
+            if let Some(trs) = carried(&own, &self.node_path(name)) {
                 let mesh = trs.transform_mesh(&entry.mesh);
                 let bb = mesh.aabb();
                 let inv = MeshInvariants {
@@ -1886,7 +1894,7 @@ impl Scene {
         };
         let mut boxes: Vec<(String, [Vec3; 8])> = Vec::new();
         for (name, entry) in self.parts.iter().filter(|(n, _)| keep(n)) {
-            boxes.push((self.part_node_path(name), corners(entry.mesh.aabb())));
+            boxes.push((self.node_path(name), corners(entry.mesh.aabb())));
         }
         for inst in self.instances.iter().filter(|(n, _)| keep(n)).flat_map(|(_, list)| list) {
             boxes.push((inst.group.clone().unwrap_or_default(), corners(inst.mesh.aabb()).map(|p| inst.trs.apply_point(p))));
@@ -1932,8 +1940,8 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                let path = if i < self.parts.len() { self.part_node_path(n.name) } else { n.group.unwrap_or_default().to_string() };
-                own.keys().filter(|k| path == **k || path.strip_prefix(k.as_str()).is_some_and(|r| r.starts_with('/'))).max_by_key(|k| k.len())
+                let path = if i < self.parts.len() { self.node_path(n.name) } else { n.group.unwrap_or_default().to_string() };
+                own.keys().filter(|k| is_under(&path, k)).max_by_key(|k| k.len())
             })
             .collect();
         let solid: Vec<usize> = (0..rest.len())
@@ -1980,8 +1988,10 @@ impl Scene {
         Ok(out)
     }
 
-    /// Point the clips at a part's new name.
-    pub fn rename_animated_part(&mut self, old: &str, new: &str) {
+    /// Point the clips and colliders at a part's new name. Call it before the old part is removed.
+    pub fn rename_part_refs(&mut self, old: &str, new: &str) {
+        let renamed = |n: String| if n == old { new.to_string() } else { n };
+        self.collider_parts = std::mem::take(&mut self.collider_parts).into_iter().map(|(c, p)| (renamed(c), renamed(p))).collect();
         for track in self.animations.iter_mut().flat_map(|a| &mut a.tracks) {
             if track.part == old {
                 track.part = new.to_string();
@@ -2397,8 +2407,32 @@ impl Scene {
         }
     }
 
+    /// Record that `collider` is the collision node of `part`: it follows the part when a clip moves it.
+    pub fn set_collider_part(&mut self, collider: &str, part: &str) {
+        self.collider_parts.insert(collider.to_string(), part.to_string());
+    }
+
+    /// Group path a part is written under: its own, or its part's node for the collider of a part
+    /// that a clip moves. Without clips the tree is as authored.
+    fn node_group(&self, name: &str) -> Option<String> {
+        let mut tracks = self.animations.iter().flat_map(|a| &a.tracks);
+        if let Some(part) = self.collider_parts.get(name) {
+            let path = self.part_node_path(part);
+            // A collider with a track of its own is moved by that alone.
+            if tracks.clone().any(|t| is_under(&path, &self.part_node_path(&t.part))) && tracks.all(|t| t.part != name) {
+                return Some(path);
+            }
+        }
+        self.part_group(name).map(str::to_string)
+    }
+
+    /// Path of a part's node in the written tree.
+    fn node_path(&self, name: &str) -> String {
+        self.node_group(name).map_or_else(|| name.to_string(), |group| format!("{group}/{name}"))
+    }
+
     fn has_children_under(&self, path: &str) -> bool {
-        let under = |g: &str| g == path || g.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'));
+        let under = |g: &str| is_under(g, path);
         self.part_groups.values().any(|g| under(g))
             || self.instances.values().flatten().any(|i| i.group.as_deref().is_some_and(under))
     }
@@ -2414,7 +2448,9 @@ impl Scene {
         if child == parent || path == own || path.starts_with(&format!("{own}/")) {
             return Err(SceneError::OpFailed(format!("parent: '{parent}' is '{child}' or its descendant")));
         }
-        self.set_part_group(child, path)
+        self.set_part_group(child, path)?;
+        self.collider_parts.remove(child);
+        Ok(())
     }
 
     /// Look up the hierarchical group path assigned to a named part, if any.
@@ -3494,6 +3530,11 @@ impl Scene {
             contacts,
         }
     }
+}
+
+/// Whether a node path is `root` or below it.
+fn is_under(path: &str, root: &str) -> bool {
+    path.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// World motion of a node: its own on top of every part above it on `path`. `None` = nothing moves it.

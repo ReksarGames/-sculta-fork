@@ -175,6 +175,48 @@ fn played_file_matches_the_geometry_in_every_up_axis_and_unit() {
 }
 
 #[test]
+fn a_collider_is_written_under_the_part_that_a_clip_moves() {
+    let mut s = chest();
+    for part in ["Body", "Lid", "Knob"] {
+        let hull = (**s.get_part(part).unwrap()).clone();
+        s.set_part(format!("{part}_col-convcolonly"), hull).unwrap();
+        s.set_collider_part(&format!("{part}_col-convcolonly"), part);
+    }
+    let parent = |glb: &Glb, name: &str| {
+        let i = glb.node(name);
+        glb.json["nodes"].as_array().unwrap().iter().find(|n| n["children"].as_array().is_some_and(|c| c.iter().any(|c| c == i))).map(|n| n["name"].as_str().unwrap().to_string())
+    };
+    let parents = |s: &Scene| {
+        let glb = Glb::read(&s.export_scene_glb_bytes(true).unwrap());
+        ["Body", "Lid", "Knob"].map(|p| parent(&glb, &format!("{p}_col-convcolonly")).unwrap_or_default())
+    };
+    let still = s.export_scene_glb_bytes(true).unwrap();
+    assert_eq!(parents(&s), ["", "", ""], "no clip, no change");
+
+    s.checkpoint("still");
+    s.set_animation(open_clip()).unwrap();
+    assert_eq!(parents(&s), ["", "Lid", "Knob"], "the body stands still, the knob rides on the lid");
+    let glb = Glb::read(&s.export_scene_glb_bytes(true).unwrap());
+    for t in [0.0, 1.0, 1.5] {
+        let posed = s.posed("open", t).unwrap();
+        for part in ["Body", "Lid", "Knob"] {
+            let col = format!("{part}_col-convcolonly");
+            assert!(close(glb.bounds(&col, 0, t), glb.bounds(part, 0, t)), "{part} at {t} s");
+            assert!(close(posed.get_part(&col).unwrap().aabb(), posed.get_part(part).unwrap().aabb()), "posed {part} at {t} s");
+        }
+    }
+
+    // An explicit parent wins, and so does a track of the collider itself.
+    s.set_part_parent("Lid_col-convcolonly", "Body").unwrap();
+    let mut clip = open_clip();
+    clip.tracks.push(slide("Knob_col-convcolonly", Vec3::X, &[(0.0, 0.0), (1.0, 1.0)]));
+    s.set_animation(clip).unwrap();
+    assert_eq!(parents(&s), ["", "Body", ""]);
+    s.rollback("still").unwrap();
+    assert_eq!(s.export_scene_glb_bytes(true).unwrap(), still);
+}
+
+#[test]
 fn clip_header_holds_length_marks_and_loop() {
     let mut s = chest();
     s.set_animation(open_clip()).unwrap();
@@ -259,7 +301,7 @@ fn clips_follow_undo_renames_and_removed_parts() {
     let mut s = chest();
     s.checkpoint("still");
     s.set_animation(open_clip()).unwrap();
-    s.rename_animated_part("Latch", "Hook");
+    s.rename_part_refs("Latch", "Hook");
     assert!(s.export_scene_glb_bytes(true).unwrap_err().to_string().contains("animation 'open': unknown part 'Hook'"));
     s.remove_part("open").unwrap();
     assert!(s.animations().is_empty());

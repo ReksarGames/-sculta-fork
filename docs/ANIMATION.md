@@ -31,6 +31,7 @@ anim("open", length=1.5)
 
 - Export the scene (`--scene`): a single-part file has no animations.
 - One `LINEAR` channel per node and path. Easing is baked at 30 keys a second, because glTF has no named easing. A turn is split so that no step exceeds 120 degrees.
+- The `collider()` of a part that a clip moves is written as a child of that part, so it follows. At rest it stays in place. In a scene without clips it is a sibling, as before. Your own `parent("Lid_col-convcolonly", "Body")` wins, and so does a `turn()` or `slide()` of the collider itself. `group()` does not detach it.
 - Y-up conversion and the model unit apply to keys exactly as to nodes.
 - glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`.
 - Godot 4 imports the clips but ignores these extras. Read them from the file's JSON (`GLTFState.json`). Its editor import loops a clip whose name ends in `-loop`.
@@ -74,7 +75,6 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 | 2026-12-22 | Two turns of one part in one clip (a door that also spins) | Refused: one turn per part (several slides add up) | Put the second turn on a parent part |
 | 2026-12-22 | Moving a whole group | Only parts move | Animate one part and `parent()` the rest to it |
 | 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part; copies under a moving part follow it |
-| 2026-12-22 | A `collider()` that moves with its part | It is a sibling of the part, not a child | `parent("Lid_col-convcolonly", "Lid")` |
 | 2026-12-22 | Marks and loop inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json`; `-loop` in the clip name |
 | 2026-12-22 | Clips of a file read by `load_scene()` | Dropped with a warning, as before | Write the clip in the script |
 | 2026-12-22 | `refimage()` planes in a video | Hidden: they are placed by bounds that change with the pose | `--time` with `--ref` |

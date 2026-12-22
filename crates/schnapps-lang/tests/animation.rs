@@ -50,6 +50,23 @@ rename("Latch", "Hook")
 }
 
 #[test]
+fn colliders_follow_their_part_in_any_statement_order() {
+    let col = "Lid_col-convcolonly";
+    for (script, want) in [
+        ("collider(\"Lid\", \"box\")\nanim(\"a\") | slide(\"Lid\", z, [(0,0),(1,1)])", 1.2),
+        ("anim(\"a\") | slide(\"Lid\", z, [(0,0),(1,1)])\ncollider(\"Lid\", \"box\")\nrename(\"Lid\", \"Top\")", 1.2),
+        ("collider(\"Lid\", \"box\")\nparent(\"Lid_col-convcolonly\", \"Body\")\nanim(\"a\") | slide(\"Lid\", z, [(0,0),(1,1)])", 0.2),
+        ("collider(\"Lid\", \"box\")\nanim(\"a\") | slide(\"Body\", z, [(0,0),(1,1)])", 1.2),
+    ] {
+        let (s, _) = run(script).unwrap();
+        assert!((s.get_part(col).unwrap().aabb().min.z - 0.2).abs() < 1e-9);
+        let z = s.posed("a", 1.0).unwrap().get_part(col).unwrap().aabb().min.z;
+        assert!((z - want).abs() < 1e-9, "{script}\n  {z}");
+        s.export_scene_glb_bytes(true).unwrap();
+    }
+}
+
+#[test]
 fn mistakes_are_explained() {
     for (script, want) in [
         (r#"anim("a") | turn("Lit", x, [(0,0),(1,9)])"#, "unknown part 'Lit' (existing parts: Body, Latch, Lid)"),
