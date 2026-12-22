@@ -4,7 +4,7 @@ Status: stage 1 (rigid parts) works, see below. Stage 2 (skinned bodies) is plan
 
 ## Stage 1: rigid moving parts
 
-Doors, lids, levers, valves, buttons, drawers. A part turns about its `pivot()` or slides; everything under it (`parent("Lid")`) follows. Full example: [latch_box.schnapps](../examples/animated/latch_box.schnapps).
+Doors, lids, levers, valves, buttons, drawers. A part or a group turns about its pivot or slides; everything under it (`parent("Lid")`) follows. Full example: [latch_box.schnapps](../examples/animated/latch_box.schnapps).
 
 ```
 Body = box(0.40, 0.26, 0.16, z0=0)
@@ -19,7 +19,7 @@ anim("open", length=1.5)
 | Statement | Meaning |
 |---|---|
 | `anim("name", length=, loop=false)` | A clip. `length` defaults to the last key. |
-| `turn("Part", axis=, keys=[(s, deg), ...], ease=)` | Degrees about the part's pivot. |
+| `turn("Part", axis=, keys=[(s, deg), ...], ease=)` | Degrees about the pivot of the part or group. |
 | `slide("Part", dir=, keys=[(s, dist), ...], ease=)` | Model units along a direction. |
 | `mark("name", s)` | A named moment: a sound, a contact, a state change. |
 
@@ -32,6 +32,13 @@ anim("open", length=1.5)
 anim("throw")
   | turn("Knob", axis=x, keys=[(0, 0), (1, 720)])
   | turn("Knob", axis=z, keys=[(0.2, 0), (0.8, 90)], ease="in_out")
+```
+
+A group is a node of its own in the file, so it moves like a part. Name it by its full path and give it a pivot to turn about; a slide needs none. If a part has the same name, the part moves.
+
+```
+group("cab/door", ["Panel", "Knob"], pivot=(0.4, 0, 0))
+anim("open") | turn("cab/door", axis=z, keys=[(0, 0), (0.8, 95)], ease="out")
 ```
 
 ### In the GLB
@@ -79,8 +86,7 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 | Date | Needed | Now | Workaround |
 |---|---|---|---|
 | 2026-12-22 | A thin part passing through another thin one between two sampled poses | `check` can miss it | Look at the video of that moment |
-| 2026-12-22 | Moving a whole group | Only parts move | Animate one part and `parent()` the rest to it |
-| 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part; copies under a moving part follow it |
+| 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part, or give the moving copies a `group=` and move that |
 | 2026-12-22 | Marks and loop inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json`; `-loop` in the clip name |
 | 2026-12-22 | Clips of a file read by `load_scene()` | Dropped with a warning, as before | Write the clip in the script |
 | 2026-12-22 | `refimage()` planes in a video | Hidden: they are placed by bounds that change with the pose | `--time` with `--ref` |

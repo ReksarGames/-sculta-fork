@@ -247,6 +247,99 @@ fn turns_of_one_part_apply_in_statement_order() {
     }
 }
 
+/// Every part, as the file plays it and as previews and checks see it.
+fn assert_plays(s: &Scene, clip: usize, times: &[f64], parts: &[&str], yup: bool) {
+    let glb = Glb::read(&s.export_scene_glb_bytes(yup).unwrap());
+    let k = s.unit.meters_per_unit();
+    for &t in times {
+        let posed = s.posed(&s.animations()[clip].name, t).unwrap();
+        for part in parts {
+            let mut want = Aabb::empty();
+            for &p in &posed.get_part(part).unwrap().verts {
+                want.include(if yup { Vec3::new(p.x, p.z, -p.y) * k } else { p * k });
+            }
+            let got = glb.bounds(part, clip, t);
+            assert!(close(got, want), "{part} at {t} s, yup={yup}: {got:?} != {want:?}");
+        }
+    }
+}
+
+#[test]
+fn a_group_moves_about_its_pivot_with_everything_in_it() {
+    let mut s = chest();
+    s.unit = Unit::Centimeter;
+    s.set_part_group("Lid", "rig/top").unwrap();
+    s.set_part("Lid_col-convcolonly", (**s.get_part("Lid").unwrap()).clone()).unwrap();
+    s.set_part_group("Lid_col-convcolonly", "rig/top").unwrap();
+    s.set_collider_part("Lid_col-convcolonly", "Lid");
+    s.add_instances("Rivet", make_box(0.1, 0.1, 0.1, 1), vec![Trs::from_translation(Vec3::new(0.0, -0.5, 1.1))], Some("rig/top".into())).unwrap();
+    s.set_group_pivot("rig/top", Pivot::Point(HINGE.to_array())).unwrap();
+    s.set_group_pivot("rig", Pivot::Center).unwrap();
+    let keys = [(0.0, 0.0), (1.0, 250.0)];
+    s.set_animation(Animation {
+        name: "open".into(),
+        tracks: vec![turn("rig/top", -Vec3::X, &keys, Ease::Out), slide("rig", Vec3::Y, &[(0.0, 0.0), (1.0, 2.0)]), turn("Lid", Vec3::X, &keys, Ease::Out)],
+        ..Default::default()
+    }).unwrap();
+    // The lid turns back about the same hinge, so the slide is all that is left; the rivet only has the group.
+    let posed = s.posed("open", 1.0).unwrap();
+    let up = |bb: Aabb| Aabb { min: bb.min + Vec3::Y * 2.0, max: bb.max + Vec3::Y * 2.0 };
+    for part in ["Lid", "Knob", "Lid_col-convcolonly"] {
+        assert!(close(posed.get_part(part).unwrap().aabb(), up(s.get_part(part).unwrap().aabb())), "{part}");
+    }
+    let rivet = posed.placed_nodes().find(|n| n.name == "Rivet").unwrap().world_mesh().aabb().center();
+    let want = (Vec3::new(0.0, -0.5, 1.1) - HINGE).rotate_x(-f64::to_radians(250.0)) + HINGE + Vec3::Y * 2.0;
+    assert!((rivet - want).len() < 1e-9, "{rivet:?} != {want:?}");
+    for yup in [true, false] {
+        assert_plays(&s, 0, &[0.0, 0.5, 1.0], &["Body", "Lid", "Knob", "Latch", "Lid_col-convcolonly"], yup);
+    }
+}
+
+#[test]
+fn a_group_of_gpu_instances_moves_as_one_node() {
+    let mut s = chest();
+    // One instance has the name of its group.
+    s.add_instances("Bolts", make_box(0.1, 0.1, 0.1, 1), vec![Trs::IDENTITY], Some("Bolts".into())).unwrap();
+    s.add_instances("Bolt", make_box(0.1, 0.2, 0.1, 1), (0..64).map(|i| Trs::from_translation(Vec3::new(i as f64, 0.0, 0.0))).collect(), Some("Bolts".into())).unwrap();
+    s.set_animation(Animation { name: "a".into(), tracks: vec![slide("Bolts", Vec3::Z, &[(0.0, 0.0), (0.1, 0.02)])], ..Default::default() }).unwrap();
+    let glb = Glb::read(&s.export_scene_glb_bytes_with_options(GlbSceneOptions::realtime()).unwrap());
+    let node = &glb.json["nodes"][glb.json["animations"][0]["channels"][0]["target"]["node"].as_u64().unwrap() as usize];
+    assert!(node["name"] == "Bolts" && node.get("mesh").is_none(), "{node}");
+    let packed = |i: &Value| glb.json["nodes"][i.as_u64().unwrap() as usize].get("extensions").is_some();
+    assert!(node["children"].as_array().unwrap().iter().any(packed), "{node}");
+}
+
+#[test]
+fn an_imported_group_with_turned_axes_moves_along_scene_axes() {
+    let mut s = Scene::new();
+    s.set_part("Hand", block([0.3, 0.2, 0.1], [1.0, 0.5, 0.2])).unwrap();
+    s.set_part_group("Hand", "body/arm").unwrap();
+    let turned = schnapps_core::export_opts::patch_glb_json(&s.export_scene_glb_bytes(true).unwrap(), |json| {
+        for node in json["nodes"].as_array_mut().unwrap() {
+            let h = std::f64::consts::FRAC_1_SQRT_2;
+            match node["name"].as_str().unwrap() {
+                "body" => node["rotation"] = serde_json::json!([0.0, h, 0.0, h]),
+                "arm" => {
+                    node["rotation"] = serde_json::json!([0.6, 0.0, 0.0, 0.8]);
+                    node["translation"] = serde_json::json!([0.1, 0.2, 0.3]);
+                }
+                _ => {}
+            }
+        }
+    }).unwrap();
+    let path = std::env::temp_dir().join(format!("schnapps-turned-{}.glb", std::process::id()));
+    std::fs::write(&path, turned).unwrap();
+    let mut s = Scene::new();
+    s.import_glb_scene_with_warnings(path.to_str().unwrap(), None, true, &mut Default::default()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let keys = [(0.0, 0.0), (1.0, 100.0)];
+    let tracks = vec![turn("body/arm", Vec3::X, &keys, Ease::Linear), slide("body/arm", Vec3::Z, &[(0.0, 0.0), (1.0, 2.0)]), turn("body/arm", Vec3::Z, &keys, Ease::Linear)];
+    s.set_animation(Animation { name: "a".into(), tracks, ..Default::default() }).unwrap();
+    for yup in [true, false] {
+        assert_plays(&s, 0, &[0.0, 1.0], &["Hand"], yup);
+    }
+}
+
 #[test]
 fn clip_header_holds_length_marks_and_loop() {
     let mut s = chest();
@@ -299,8 +392,10 @@ fn unusable_clips_are_refused() {
     };
     fails("Lit", false, "unknown part 'Lit' (existing parts:");
     fails("Bolt", false, "inst() copies");
-    fails("Bolts", false, "is a group");
-    fails("Knob", true, "no hinge");
+    fails("Knob", true, "no hinge to turn about; add | pivot((x, y, z)) to the part");
+    fails("Bolts", true, "no hinge to turn about; add pivot=(x, y, z) to group(\"Bolts\", ...)");
+    fails("Body/Lid", false, "'Body/Lid' is the part 'Lid'; use its name");
+    fails("Boltz", false, "; groups: Bolts)");
     let mut clip = open_clip();
     clip.length = Some(1.0);
     assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("after the end"));

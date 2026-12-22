@@ -140,7 +140,7 @@ Query via `schnapps spec --topic <name>`, `npx schnapps-3d spec --topic <name>`,
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)`, `bake_ao`, `bake_ao_tex(size=1024)`, `bake_normal(from=, to=, size=1024, cage=0.01, uv="auto"\|1)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
-| `anim` | `anim` | `anim("name", length=, loop=)` with `turn(part, axis=, keys=, ease=)`, `slide(part, dir=, keys=, ease=)`, `mark(name, time)`: moving rigid parts in the scene `.glb`. |
+| `anim` | `anim` | `anim("name", length=, loop=)` with `turn(part, axis=, keys=, ease=)`, `slide(part, dir=, keys=, ease=)`, `mark(name, time)`: moving rigid parts and groups in the scene `.glb`. |
 
 ## Invariant metrics (`MeshInvariants`)
 

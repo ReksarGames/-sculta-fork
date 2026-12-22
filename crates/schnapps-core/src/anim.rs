@@ -1,4 +1,4 @@
-//! Rigid part animation: named clips of hinge turns and straight slides of whole parts.
+//! Rigid part animation: named clips of hinge turns and straight slides of whole parts and groups.
 //! Tracks are baked to linear keys, so previews, checks and the glTF file play the same motion.
 
 use crate::instancing::{quat_to_mat3, Trs};
@@ -14,10 +14,10 @@ const MAX_TURN_STEP: f64 = 120.0;
 const BLEND_STEP: f64 = 5.0;
 const MAX_KEYS: usize = 100_000;
 
-/// What a track does to its part, relative to the rest pose. Directions are unit vectors in scene axes.
+/// What a track does to its part or group, relative to the rest pose. Directions are unit vectors in scene axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Motion {
-    /// Degrees about this axis through the part's pivot (right-hand rule).
+    /// Degrees about this axis through the pivot (right-hand rule).
     Turn(Vec3),
     /// Model units along this direction.
     Slide(Vec3),
@@ -57,6 +57,7 @@ impl Ease {
 /// One motion of one part, as linear keys `(seconds, degrees or model units)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
+    /// A part, or the path of a group.
     pub part: String,
     pub motion: Motion,
     keys: Vec<(f64, f64)>,
@@ -269,13 +270,13 @@ impl GltfBuffers<'_> {
     }
 }
 
-/// The glTF `animations` array. `node_of` finds the node of a part; keys are written on top of the
-/// rest transform of that node, so its parent, pivot, up axis and unit are already in it. Parts are
-/// never rotated in the scene, so node axes are the scene axes.
+/// The glTF `animations` array. `node_of` finds the node of a part or group and its world rotation
+/// at rest; keys are written on top of the rest transform of that node, so its parent, pivot, up axis
+/// and unit are already in it.
 pub(crate) fn write_gltf(
     clips: &[Animation],
     nodes: &[Value],
-    node_of: impl Fn(&str) -> Result<usize, String>,
+    node_of: impl Fn(&str) -> Result<(usize, [f64; 4]), String>,
     yup: bool,
     unit: f64,
     out: &mut GltfBuffers<'_>,
@@ -307,9 +308,11 @@ pub(crate) fn write_gltf(
                 continue;
             }
             let fail = |e: String| format!("animation '{}': {e}", clip.name);
-            let node = node_of(&track.part).map_err(fail)?;
+            let (node, world) = node_of(&track.part).map_err(fail)?;
             let rest = |key: &str, i: usize, d: f64| nodes[node][key][i].as_f64().unwrap_or(d);
             let q = [0, 1, 2, 3].map(|i| rest("rotation", i, if i == 3 { 1.0 } else { 0.0 }));
+            // Scene axes in the parent's space.
+            let into_parent = quat_mul(q, [-world[0], -world[1], -world[2], world[3]]);
             match track.motion {
                 Motion::Turn(_) => {
                     let mut times = clip.turn_times(&track.part).map_err(fail)?;
@@ -319,7 +322,7 @@ pub(crate) fn write_gltf(
                         .flat_map(|&t| {
                             let [x, y, z, w] = clip.motion(&track.part, Vec3::ZERO, t).rotation;
                             let v = axes(Vec3::new(x, y, z));
-                            quat_mul(q, [v.x, v.y, v.z, w]).map(|x| x as f32)
+                            quat_mul(quat_mul(into_parent, [v.x, v.y, v.z, w]), world).map(|x| x as f32)
                         })
                         .collect();
                     add(node, "rotation", &times, &data);
@@ -328,7 +331,7 @@ pub(crate) fn write_gltf(
                     let slides: Vec<(&Track, Vec3)> = clip.tracks.iter().filter(same)
                         .map(|t| {
                             let (Motion::Turn(d) | Motion::Slide(d)) = t.motion;
-                            (t, axes(d).mul_mat3(&quat_to_mat3(q)) * unit)
+                            (t, axes(d).mul_mat3(&quat_to_mat3(into_parent)) * unit)
                         })
                         .collect();
                     let mut times: Vec<f64> = slides.iter().flat_map(|(t, _)| t.keys.iter().map(|k| k.0)).collect();
@@ -374,7 +377,7 @@ mod tests {
         };
         let (mut bin, mut views, mut accessors) = (vec![0; 3], Vec::new(), Vec::new());
         let mut out = GltfBuffers { bin: &mut bin, views: &mut views, accessors: &mut accessors };
-        write_gltf(&[clip], &nodes, |_| Ok(0), false, 0.1, &mut out).unwrap();
+        write_gltf(&[clip], &nodes, |_| Ok((0, [0.0, 0.0, 0.0, 1.0])), false, 0.1, &mut out).unwrap();
         let last = |view: usize, n: usize| -> Vec<f64> {
             let end = (views[view]["byteOffset"].as_u64().unwrap() + views[view]["byteLength"].as_u64().unwrap()) as usize;
             bin[end - n * 4..end].chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect()

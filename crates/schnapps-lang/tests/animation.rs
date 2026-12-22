@@ -61,6 +61,21 @@ anim("a") | turn("Lid", x, [(0,0),(1,30)]) | turn("Lid", z, [(0,0),(1,90)])
 }
 
 #[test]
+fn a_group_turns_as_one_and_check_sees_it() {
+    let (s, text) = run(r#"
+group("door", ["Lid", "Latch"], pivot=(0, 0.15, 0.2))
+Wall = box(0.4, 0.1, 0.4, at=(0, 0.4, 0.4))
+anim("open") | turn("door", "-x", [(0,0),(1,170)])
+"#).unwrap();
+    assert!(text.contains("anim 'open' 1 s: turn door"), "{text}");
+    let latch = s.posed("open", 1.0).unwrap().get_part("Latch").unwrap().aabb();
+    assert!(latch.min.y > 0.4, "{latch:?}");
+    let report = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
+    assert!(report.contains("Lid<->Wall") && !report.contains("Latch<->Lid"), "{report}");
+    s.export_scene_glb_bytes(true).unwrap();
+}
+
+#[test]
 fn colliders_follow_their_part_in_any_statement_order() {
     let col = "Lid_col-convcolonly";
     for (script, want) in [
@@ -81,6 +96,8 @@ fn colliders_follow_their_part_in_any_statement_order() {
 fn mistakes_are_explained() {
     for (script, want) in [
         (r#"anim("a") | turn("Lit", x, [(0,0),(1,9)])"#, "unknown part 'Lit' (existing parts: Body, Latch, Lid)"),
+        (r#"group("door", ["Lid"])
+anim("a") | turn("door", x, [(0,0),(1,9)])"#, "'door' has no hinge to turn about; add pivot=(x, y, z) to group(\"door\", ...)"),
         (r#"anim("a") | turn("Latch", x, [(0,0),(1,9)])"#, "'Latch' has no hinge to turn about; add | pivot((x, y, z))"),
         (r#"anim("a") | turn("Lid", x, [(0.5,0),(0.2,9)])"#, "0.2 s follows 0.5 s"),
         (r#"anim("a") | turn("Lid", keys=[(0,0),(1,9)])"#, "missing axis (usage: turn("),

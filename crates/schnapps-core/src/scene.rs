@@ -1039,7 +1039,7 @@ impl Scene {
         for clip in &self.animations {
             self.check_animation(clip)?;
         }
-        let glb = crate::export::write_grouped_scene_glb(&nodes, self.unit, opts, &frames, &self.animations)
+        let glb = crate::export::write_grouped_scene_glb(&nodes, self.parts.len(), self.unit, opts, &frames, &self.animations)
             .map_err(SceneError::OpFailed)?;
         let extras: Vec<(&str, serde_json::Value)> = self
             .parts
@@ -1871,14 +1871,18 @@ impl Scene {
         }
     }
 
-    /// Own motion of every part with a track, by its node path.
+    /// Own motion of every part and group with a track, by its node path.
     fn motions(&self, clip: &Animation, t: f64) -> BTreeMap<String, Trs> {
+        let moves_groups = clip.tracks.iter().any(|k| !self.parts.contains_key(&k.part));
+        let frames = if moves_groups { self.group_transforms() } else { BTreeMap::new() };
         clip.tracks
             .iter()
-            .filter_map(|k| self.parts.get(&k.part).map(|entry| (&k.part, entry)))
-            .map(|(name, entry)| {
-                let pivot = crate::export_opts::effective_pivot(&entry.mesh, &self.export_settings);
-                (self.part_node_path(name), clip.motion(name, pivot, t))
+            .map(|k| {
+                let pivot = match self.parts.get(&k.part) {
+                    Some(entry) => crate::export_opts::effective_pivot(&entry.mesh, &self.export_settings),
+                    None => frames.get(k.part.as_str()).map_or(Vec3::ZERO, |f| Vec3::from_array(f.translation)),
+                };
+                (self.part_node_path(&k.part), clip.motion(&k.part, pivot, t))
             })
             .collect()
     }
@@ -2007,20 +2011,23 @@ impl Scene {
         }
         for track in &clip.tracks {
             let name = &track.part;
-            let Some(entry) = self.parts.get(name) else {
-                return fail(if self.instances.contains_key(name) {
-                    format!("'{name}' is a set of inst() copies, which cannot move one by one; make the moving one a part")
-                } else if self.has_children_under(name) {
-                    format!("'{name}' is a group; animate one part and attach the others to it with parent()")
-                } else {
-                    format!("unknown part '{name}' (existing parts: {})", self.part_list_str())
-                });
+            let (hinged, add) = if let Some(entry) = self.parts.get(name) {
+                (entry.mesh.pivot.is_some() || self.export_settings.pivot != Pivot::Origin, "| pivot((x, y, z)) to the part".to_string())
+            } else if self.has_children_under(name) {
+                if let Some(part) = self.parts.keys().find(|p| self.part_node_path(p) == *name) {
+                    return fail(format!("'{name}' is the part '{part}'; use its name"));
+                }
+                let hinged = self.group_pivots.contains_key(name) || self.group_frames.contains_key(name);
+                (hinged, format!("pivot=(x, y, z) to group(\"{name}\", ...)"))
+            } else if self.instances.contains_key(name) {
+                return fail(format!("'{name}' is a set of inst() copies, which cannot move one by one; make the moving one a part, or move a group of copies"));
+            } else {
+                let groups: BTreeSet<&str> = self.placed_nodes().filter_map(|n| n.group).filter(|g| self.parts.keys().all(|p| self.part_node_path(p) != *g)).collect();
+                let groups = if groups.is_empty() { String::new() } else { format!("; groups: {}", groups.into_iter().collect::<Vec<_>>().join(", ")) };
+                return fail(format!("unknown part '{name}' (existing parts: {}{groups})", self.part_list_str()));
             };
-            if matches!(track.motion, Motion::Turn(_))
-                && entry.mesh.pivot.is_none()
-                && self.export_settings.pivot == Pivot::Origin
-            {
-                return fail(format!("'{name}' has no hinge to turn about; add | pivot((x, y, z)) to the part"));
+            if matches!(track.motion, Motion::Turn(_)) && !hinged {
+                return fail(format!("'{name}' has no hinge to turn about; add {add}"));
             }
         }
         Ok(())

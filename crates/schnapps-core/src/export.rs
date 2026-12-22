@@ -1241,11 +1241,13 @@ pub fn write_scene_glb_bytes_with_options(
     unit: Unit,
     opts: crate::instancing::GlbSceneOptions,
 ) -> Result<Vec<u8>, String> {
-    write_grouped_scene_glb(nodes, unit, opts, &Default::default(), &[])
+    write_grouped_scene_glb(nodes, 0, unit, opts, &Default::default(), &[])
 }
 
+/// The first `parts` of `nodes` are parts, the rest instances: only parts and groups have clips.
 pub(crate) fn write_grouped_scene_glb(
     nodes: &[crate::instancing::SceneExportNode<'_>],
+    parts: usize,
     unit: Unit,
     opts: crate::instancing::GlbSceneOptions,
     frames: &std::collections::BTreeMap<&str, crate::instancing::Trs>,
@@ -1794,11 +1796,14 @@ pub(crate) fn write_grouped_scene_glb(
     if gltf_nodes.is_empty() || root_node_indices.is_empty() {
         return Err("scene had no non-empty meshes to export".into());
     }
-    let node_of = |part: &str| {
-        // Parts come before instances, which may share a part's name.
-        nodes.iter().find(|n| n.name == part).and_then(|n| own_nodes.get(&(n.group, n.name))).copied().ok_or_else(|| {
-            format!("part '{part}' has no node of its own to move (no geometry, or packed in EXT_mesh_gpu_instancing)")
-        })
+    // Parts are never rotated at rest; an imported group frame can be.
+    let node_of = |name: &str| {
+        let still = crate::instancing::Trs::IDENTITY;
+        match nodes[..parts].iter().find(|n| n.name == name) {
+            Some(n) => own_nodes.get(&(n.group, n.name)).map(|i| (*i, still.rotation)),
+            None => group_node_map.get(name).map(|i| (*i, frames.get(name).unwrap_or(&still).to_gltf_space(opts.yup, k).rotation)),
+        }
+        .ok_or_else(|| format!("'{name}' has no node of its own to move (no geometry, or packed in EXT_mesh_gpu_instancing)"))
     };
     let mut buffers = crate::anim::GltfBuffers { bin: &mut bin, views: &mut bviews, accessors: &mut accessors };
     let animations = crate::anim::write_gltf(clips, &gltf_nodes, node_of, opts.yup, k, &mut buffers)?;
