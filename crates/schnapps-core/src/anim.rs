@@ -1,7 +1,7 @@
 //! Rigid part animation: named clips of hinge turns and straight slides of whole parts.
 //! Tracks are baked to linear keys, so previews, checks and the glTF file play the same motion.
 
-use crate::instancing::quat_to_mat3;
+use crate::instancing::{quat_to_mat3, Trs};
 use crate::math::Vec3;
 use serde_json::{json, Value};
 
@@ -137,6 +137,23 @@ impl Animation {
     pub fn length(&self) -> f64 {
         let ends = self.tracks.iter().map(Track::end).chain(self.marks.iter().map(|m| m.1));
         self.length.unwrap_or_else(|| ends.fold(0.0, f64::max))
+    }
+
+    /// Motion of `part` itself at `t` (without its parents), in scene coordinates.
+    pub(crate) fn motion(&self, part: &str, pivot: Vec3, t: f64) -> Trs {
+        let (mut rotation, mut slide) = ([0.0, 0.0, 0.0, 1.0], Vec3::ZERO);
+        for track in self.tracks.iter().filter(|k| k.part == part) {
+            let v = track.value(t);
+            match track.motion {
+                Motion::Turn(a) => {
+                    let (s, c) = (v.to_radians() * 0.5).sin_cos();
+                    rotation = [a.x * s, a.y * s, a.z * s, c];
+                }
+                Motion::Slide(d) => slide = slide + d * v,
+            }
+        }
+        let shift = pivot + slide - pivot.mul_mat3(&quat_to_mat3(rotation));
+        Trs { rotation, ..Trs::from_translation(shift) }
     }
 
     /// One line for the eval report.

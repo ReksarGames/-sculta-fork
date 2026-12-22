@@ -1823,6 +1823,92 @@ impl Scene {
         &self.animations
     }
 
+    pub fn animation(&self, name: &str) -> Result<&Animation, SceneError> {
+        self.animations.iter().find(|a| a.name == name).ok_or_else(|| {
+            let known: Vec<&str> = self.animations.iter().map(|a| a.name.as_str()).collect();
+            SceneError::OpFailed(format!("unknown animation '{name}' (animations: {})", if known.is_empty() { "none".into() } else { known.join(", ") }))
+        })
+    }
+
+    /// The scene as clip `name` shows it `t` seconds in, for viewing and checking: moved parts are
+    /// moved meshes here, so export the original scene instead.
+    pub fn posed(&self, name: &str, t: f64) -> Result<Self, SceneError> {
+        let mut out = self.clone();
+        self.pose_into(&mut out, self.animation(name)?, t);
+        Ok(out)
+    }
+
+    /// [`Scene::posed`] into a copy of this scene, replacing only what the clip moves.
+    pub(crate) fn pose_into(&self, out: &mut Self, clip: &Animation, t: f64) {
+        let own = self.motions(clip, t);
+        for (name, entry) in &self.parts {
+            if let Some(trs) = carried(&own, &self.part_node_path(name)) {
+                let mesh = trs.transform_mesh(&entry.mesh);
+                let bb = mesh.aabb();
+                let inv = MeshInvariants {
+                    bbox_min: bb.min.to_array(),
+                    bbox_max: bb.max.to_array(),
+                    size: bb.size().to_array(),
+                    ..entry.inv.clone()
+                };
+                out.parts.insert(name.clone(), Arc::new(CachedPart::new(Arc::new(mesh), inv, entry.certs, None, None)));
+            }
+        }
+        for (name, list) in &self.instances {
+            for (to, from) in out.instances.get_mut(name).into_iter().flatten().zip(list) {
+                if let Some(trs) = from.group.as_deref().and_then(|g| carried(&own, g)) {
+                    to.trs = trs.compose(&from.trs).unwrap_or(from.trs);
+                }
+            }
+        }
+    }
+
+    /// Own motion of every part with a track, by its node path.
+    fn motions(&self, clip: &Animation, t: f64) -> BTreeMap<String, Trs> {
+        clip.tracks
+            .iter()
+            .filter_map(|k| self.parts.get(&k.part).map(|entry| (&k.part, entry)))
+            .map(|(name, entry)| {
+                let pivot = crate::export_opts::effective_pivot(&entry.mesh, &self.export_settings);
+                (self.part_node_path(name), clip.motion(name, pivot, t))
+            })
+            .collect()
+    }
+
+    /// Box corners of the parts `keep` accepts at moments all along the clip, in the look
+    /// renderer's axes: what one camera has to hold.
+    pub(crate) fn clip_extent(&self, clip: &Animation, keep: impl Fn(&str) -> bool) -> Vec<Vec3> {
+        let corners = |bb: Aabb| {
+            let (a, b) = (bb.min, bb.max);
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+                Vec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z })
+            })
+        };
+        let mut boxes: Vec<(String, [Vec3; 8])> = Vec::new();
+        for (name, entry) in self.parts.iter().filter(|(n, _)| keep(n)) {
+            boxes.push((self.part_node_path(name), corners(entry.mesh.aabb())));
+        }
+        for inst in self.instances.iter().filter(|(n, _)| keep(n)).flat_map(|(_, list)| list) {
+            boxes.push((inst.group.clone().unwrap_or_default(), corners(inst.mesh.aabb()).map(|p| inst.trs.apply_point(p))));
+        }
+        let steps = (clip.length() * 30.0).ceil().clamp(1.0, 300.0);
+        let mut pts = Vec::new();
+        for i in 0..=steps as usize {
+            let own = self.motions(clip, clip.length() * i as f64 / steps);
+            for (path, corners) in &boxes {
+                match carried(&own, path) {
+                    Some(trs) => pts.extend(corners.map(|p| trs.apply_point(p))),
+                    None if i == 0 => pts.extend(corners),
+                    None => {}
+                }
+            }
+        }
+        if self.export_settings.y_up {
+            pts.iter_mut().for_each(|p| *p = y_up_to_z_up(*p));
+        }
+        pts
+    }
+
     /// Point the clips at a part's new name.
     pub fn rename_animated_part(&mut self, old: &str, new: &str) {
         for track in self.animations.iter_mut().flat_map(|a| &mut a.tracks) {
@@ -3337,6 +3423,13 @@ impl Scene {
             contacts,
         }
     }
+}
+
+/// World motion of a node: its own on top of every part above it on `path`. `None` = nothing moves it.
+fn carried(own: &BTreeMap<String, Trs>, path: &str) -> Option<Trs> {
+    let ends = path.match_indices('/').map(|(i, _)| i).chain([path.len()]);
+    ends.filter_map(|end| own.get(&path[..end]))
+        .fold(None, |above: Option<Trs>, m| Some(above.and_then(|a| a.compose(m)).unwrap_or(*m)))
 }
 
 /// Y-up script coordinates (glTF: +Y up, front +Z) to Schnapps's Z-up (front -Y): `(x, -z, y)`,

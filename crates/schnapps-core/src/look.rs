@@ -11,7 +11,7 @@
 //! silhouette mask is rasterised here with the same projection, independent of shading.
 
 use crate::math::Vec3;
-use crate::render::look::{parse_view, sheet_tiles, view_basis, RenderOptions, DEFAULT_SHEET};
+use crate::render::look::{hold_camera, parse_view, sheet_tiles, view_basis, RenderOptions, DEFAULT_SHEET};
 use crate::{PolyMesh, Scene};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -61,6 +61,9 @@ pub struct LookOptions {
     pub overlay_only: bool,
     pub thresh: f64,
     pub fill_holes: bool,
+    /// Show the scene as this clip has it at `time` seconds.
+    pub anim: Option<String>,
+    pub time: Option<f64>,
     /// Only the numbers (IoU + miss regions): no shaded panels, `png` is empty (`schnapps check`).
     pub text_only: bool,
 }
@@ -84,6 +87,8 @@ impl Default for LookOptions {
             overlay_only: false,
             thresh: 15.0,
             fill_holes: true,
+            anim: None,
+            time: None,
             text_only: false,
         }
     }
@@ -93,7 +98,7 @@ impl Default for LookOptions {
 pub const LOOK_KEYS: &[&str] = &[
     "view", "part", "isolate", "sheet", "zoom", "size", "ref", "ref_crop", "calib", "save_calib", "align", "compare", "thresh",
     "fill_holes", "ortho", "focus", "highlight", "wire", "labels", "grid", "refs", "no_ref", "textures", "no_tex", "outline",
-    "ao", "hide", "cols", "tile",
+    "ao", "hide", "cols", "tile", "anim", "time",
 ];
 
 /// Default contact-sheet tile px (a 6-view sheet is 3x2 tiles = 960x640).
@@ -110,7 +115,7 @@ calib: calibration JSON (default <ref>.calib.json); save_calib: store this call'
 align: auto|bbox|calib; compare: full|overlay; thresh: reference background distance (default 15); \
 fill_holes: true|false; renderer: ortho, focus, highlight, wire, labels, grid, no_ref (hide refimage planes), no_tex, \
 outline, ao; hide: leave these parts out (A,B); cols: panels/tiles per row (default up to 3); \
-tile: sheet tile px (default min(size, 320))";
+tile: sheet tile px (default min(size, 320)); anim, time: the pose of this anim() clip at this second";
 
 fn parse_bool(key: &str, v: &str) -> Result<bool, String> {
     match v.trim().to_ascii_lowercase().as_str() {
@@ -226,6 +231,8 @@ impl LookOptions {
                 }
             }
             "fill_holes" => self.fill_holes = parse_bool(key, value)?,
+            "anim" => self.anim = Some(value.trim().to_string()),
+            "time" => self.time = Some(parse_num(key, value)?),
             _ => return Err(format!("look: unknown option '{key}' (valid: {})", LOOK_KEYS.join(", "))),
         }
         Ok(())
@@ -522,6 +529,9 @@ impl Canvas {
     fn from_rgba(img: &png::Rgba) -> Self {
         Self { w: img.w, h: img.h, rgb: img.px.iter().flat_map(|p| [p[0], p[1], p[2]]).collect() }
     }
+    fn from_image(img: &crate::render::look::Image) -> Self {
+        Self { w: img.width, h: img.height, rgb: img.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect() }
+    }
     pub fn png(&self) -> Vec<u8> {
         crate::render::encode_png_rgb(self.w, self.h, self.rgb.clone())
     }
@@ -625,12 +635,12 @@ fn shaded(scene: &Scene, o: &LookOptions, v: &str, w: usize, h: usize, fixed: Op
         None => r.zoom = o.zoom,
     }
     let img = scene.look_with(&r, None, o.part.as_deref().filter(|_| o.isolate)).map_err(|e| e.to_string())?;
-    for n in img.notes {
-        if !notes.contains(&n) {
-            notes.push(n);
+    for n in &img.notes {
+        if !notes.contains(n) {
+            notes.push(n.clone());
         }
     }
-    Ok(Canvas { w: img.width, h: img.height, rgb: img.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect() })
+    Ok(Canvas::from_image(&img))
 }
 
 fn calib_entry(calib: &Value, view: &str) -> Option<([u32; 4], Transform)> {
@@ -642,9 +652,82 @@ fn calib_entry(calib: &Value, view: &str) -> Option<([u32; 4], Transform)> {
     (crop.len() == 4 && t.s > 0.0).then(|| ([crop[0], crop[1], crop[2], crop[3]], t))
 }
 
+/// Most frames of one [`look_video`].
+const MAX_FRAMES: f64 = 20_000.0;
+
+/// Draw every frame of clip `o.anim` and hand it to `emit`; returns a one-line summary.
+///
+/// The camera of each view is held for the whole clip: it fits all poses, so nothing leaves the
+/// picture and the scale never changes. `orbit` turns it by that many degrees from first to last
+/// frame. A clip that does not loop gets one more frame, so its last pose is shown.
+pub fn look_video(scene: &Scene, o: &LookOptions, fps: f64, orbit: f64, mut emit: impl FnMut(&Canvas) -> Result<(), String>) -> Result<String, String> {
+    let name = o.anim.as_deref().ok_or("look: a video needs anim=<clip>")?;
+    let clip = scene.animation(name).map_err(|e| format!("look: {e}"))?;
+    if o.reference.is_some() || o.sheet.is_some() || o.views.iter().any(|v| v.eq_ignore_ascii_case("sheet")) || o.time.is_some() {
+        return Err("look: a video takes views, not ref, sheet or time".into());
+    }
+    if !(fps.is_finite() && fps > 0.0 && orbit.is_finite()) {
+        return Err(format!("look: fps must be above 0 and orbit a number of degrees, got {fps} and {orbit}"));
+    }
+    let length = clip.length();
+    let steps = (length * fps).round().max(1.0);
+    if steps > MAX_FRAMES {
+        return Err(format!("look: {steps} frames is too many (at most {MAX_FRAMES}); lower the fps"));
+    }
+    let frames = steps as usize + usize::from(!clip.looped);
+    let turned = |i: usize| orbit * i as f64 / steps;
+
+    let only = o.part.as_deref().filter(|_| o.isolate);
+    let mut cameras = Vec::new();
+    for v in &o.views {
+        let mut r = panel_options(o, o.size, o.size);
+        r.set_view(v)?;
+        // A reference plane is placed by the model's bounds, which change with the pose.
+        (r.zoom, r.refs) = (o.zoom, false);
+        let framed = |n: &str| !r.hide.iter().any(|h| h == n) && only.is_none_or(|p| p == n) && (r.focus.is_empty() || r.focus.iter().any(|f| f == n));
+        let pts = scene.clip_extent(clip, framed);
+        let sweep: Vec<f64> = (0..if orbit == 0.0 { 1 } else { frames }).map(|i| r.az + turned(i)).collect();
+        hold_camera(&mut r, &pts, &sweep).map_err(|e| format!("look: {e}"))?;
+        cameras.push(r);
+    }
+    let mut stage = scene.clone();
+    let mut size = (0, 0);
+    for i in 0..frames {
+        let t = (i as f64 / fps).min(length);
+        scene.pose_into(&mut stage, clip, t);
+        let mut panels = Vec::new();
+        for (v, held) in o.views.iter().zip(&cameras) {
+            let r = RenderOptions { az: held.az + turned(i), ..held.clone() };
+            let img = stage.look_with(&r, None, only).map_err(|e| e.to_string())?;
+            panels.push((format!("{v}  {name} {t:.2} s"), Canvas::from_image(&img)));
+        }
+        let rows: Vec<Canvas> = panels.chunks(o.render.sheet_cols(panels.len())).map(compose_row).collect();
+        let frame = stack_rows(&rows);
+        size = (frame.w, frame.h);
+        emit(&frame)?;
+    }
+    Ok(format!("anim '{name}': {frames} frames of {}x{} at {fps} fps, clip {length} s{}", size.0, size.1, if orbit == 0.0 { String::new() } else { format!(", orbit {orbit} deg") }))
+}
+
 /// Render the look image. Reads the reference (and calibration) from disk; writes the
 /// calibration only when `save_calib` is set.
 pub fn look(scene: &Scene, o: &LookOptions) -> Result<LookOutput, String> {
+    let Some(name) = &o.anim else {
+        return if o.time.is_some() { Err("look: 'time' needs 'anim'".into()) } else { look_still(scene, o, "") };
+    };
+    let length = scene.animation(name).map_err(|e| format!("look: {e}"))?.length();
+    let t = o.time.ok_or_else(|| format!("look: animation '{name}' needs a time, 0..{length} s"))?;
+    if !(0.0..=length).contains(&t) {
+        return Err(format!("look: time {t} is outside animation '{name}' (0..{length} s)"));
+    }
+    let posed = scene.posed(name, t).map_err(|e| format!("look: {e}"))?;
+    let mut out = look_still(&posed, o, &format!("  {name} {t} s"))?;
+    out.text = format!("anim '{name}' at {t} of {length} s\n{}", out.text);
+    Ok(out)
+}
+
+/// `caption` goes after the view name above each panel.
+fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutput, String> {
     // The renderer's parts (minus `hide`; turned Z-up in a Y-up scene), so the IoU mask matches.
     let mut mesh: Option<PolyMesh> = None;
     for (n, m) in scene.view_parts(&o.render.hide).map_err(|e| e.to_string())? {
@@ -707,7 +790,7 @@ pub fn look(scene: &Scene, o: &LookOptions) -> Result<LookOutput, String> {
             let mut r = o.render.clone();
             r.set_view(v)?;
             let proj = if r.ortho.unwrap_or(r.named_view.is_some()) { "ortho" } else { "persp" };
-            panels.push((format!("{v}  az {az:.0} el {el:.0} {proj}"), shaded(scene, o, v, o.size, o.size, None, &mut notes)?));
+            panels.push((format!("{v}  az {az:.0} el {el:.0} {proj}{caption}"), shaded(scene, o, v, o.size, o.size, None, &mut notes)?));
         }
         let cols = o.render.sheet_cols(panels.len());
         rows.extend(panels.chunks(cols).map(compose_row));

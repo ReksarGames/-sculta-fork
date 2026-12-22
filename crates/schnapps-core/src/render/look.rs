@@ -146,6 +146,8 @@ pub struct RenderOptions {
     /// Orthographic with `target`: exact scale in pixels per model unit (no fitting, no zoom),
     /// so the image matches an external projection pixel for pixel (`look`'s IoU mask).
     pub px_per_unit: Option<f64>,
+    /// Perspective with `target`: exact eye distance in model units (no fitting, no zoom).
+    pub distance: Option<f64>,
     /// Parts left out of the image (the inverse of `focus`/`isolate`).
     pub hide: Vec<String>,
     /// Contact-sheet columns; `None` = [`sheet_cols`].
@@ -177,6 +179,7 @@ impl Default for RenderOptions {
             title: None,
             meters_per_unit: 1.0,
             px_per_unit: None,
+            distance: None,
             hide: Vec::new(),
             cols: None,
         }
@@ -324,7 +327,7 @@ impl RenderOptions {
         self.cols.map_or(sheet_cols(n), |c| c.clamp(1, n.max(1)))
     }
 
-    fn is_ortho(&self) -> bool {
+    pub(crate) fn is_ortho(&self) -> bool {
         self.ortho.unwrap_or(self.named_view.is_some())
     }
 
@@ -418,6 +421,32 @@ impl Cam {
     }
 }
 
+/// Hold the camera for a sequence of images: `target` and scale that keep `pts` in view from every
+/// azimuth in `az`. A single azimuth is centred on what it sees, a sweep on the middle of `pts`.
+pub(crate) fn hold_camera(o: &mut RenderOptions, pts: &[Vec3], az: &[f64]) -> Result<(), String> {
+    if az.len() > 1 {
+        let mut bb = Aabb::empty();
+        pts.iter().for_each(|&p| bb.include(p));
+        o.target = Some(bb.center().to_array());
+    }
+    let mut best: Option<Cam> = None;
+    for &az in az {
+        let cam = build_camera(&RenderOptions { az, ..o.clone() }, pts)?;
+        let wider = |b: &Cam| if cam.ortho { cam.k < b.k } else { (cam.eye - cam.c).len() > (b.eye - b.c).len() };
+        if best.as_ref().is_none_or(wider) {
+            best = Some(cam);
+        }
+    }
+    let cam = best.ok_or("no camera angle")?;
+    o.target = Some(cam.c.to_array());
+    if cam.ortho {
+        o.px_per_unit = Some(cam.k);
+    } else {
+        o.distance = Some((cam.eye - cam.c).len());
+    }
+    Ok(())
+}
+
 fn build_camera(o: &RenderOptions, pts: &[Vec3]) -> Result<Cam, String> {
     if pts.is_empty() {
         return Err("nothing to render".into());
@@ -457,6 +486,10 @@ fn build_camera(o: &RenderOptions, pts: &[Vec3]) -> Result<Cam, String> {
         let r = pts.iter().map(|&p| (p - c).len()).fold(0.0, f64::max).max(1e-6);
         let fov_y = 30f64.to_radians();
         let f = (h as f64 * 0.5) / (fov_y * 0.5).tan();
+        let persp = |c: Vec3, dist: f64| Cam { w, h, right, up, back, c, ortho, k: f, eye: c + back * dist, near: (dist * 1e-3).max(1e-9) };
+        if let (Some(_), Some(dist)) = (o.target, o.distance) {
+            return Ok(persp(c, dist));
+        }
         // Start from the bounding sphere in the narrower image side, then tighten to the
         // projected bounds (and recentre on them unless a target was given).
         let half_ang = ((w.min(h) as f64 * 0.5) / f).atan();
@@ -481,9 +514,7 @@ fn build_camera(o: &RenderOptions, pts: &[Vec3]) -> Result<Cam, String> {
             // Keep the eye outside the bounding sphere.
             dist = (dist * ratio).max(r * 1.05);
         }
-        let dist = dist / o.zoom;
-        let eye = c + back * dist;
-        Ok(Cam { w, h, right, up, back, c, ortho, k: f, eye, near: (dist * 1e-3).max(1e-9) })
+        Ok(persp(c, dist / o.zoom))
     }
 }
 

@@ -821,10 +821,11 @@ fn main() {
             let wrote_any = !out_paths.is_empty()
                 || (render_path.is_some() && focus_part.is_none() && !(is_render_cmd && camera_path.is_none()))
                 || draw_path.is_some();
-            if !export_scene && wrote_any && total_objs > 1 {
+            if !export_scene && wrote_any && (total_objs > 1 || !scene.animations().is_empty()) {
                 let last = scene.last_part_name().unwrap_or("last");
                 let note = format!(
-                    "scene has {total_objs} objects, but exported/rendered only the last part ('{last}') because --scene was not set. Pass --scene to export/render all {total_objs} objects together."
+                    "scene has {total_objs} objects, but exported/rendered only the last part ('{last}') because --scene was not set. Pass --scene to export/render all {total_objs} objects together{}.",
+                    if scene.animations().is_empty() { "" } else { ", with their animations" }
                 );
                 eprintln!("NOTE: {note}");
                 // A caller that reads only the JSON on stdout must see it too.

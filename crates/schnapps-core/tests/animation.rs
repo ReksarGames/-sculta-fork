@@ -1,6 +1,7 @@
 //! Rigid clips in the scene `.glb`: the written keys, played back from the raw file, must put
 //! every vertex where the geometry says.
 use schnapps_core::instancing::{GlbSceneOptions, Trs};
+use schnapps_core::look::{look, look_video, LookOptions};
 use schnapps_core::math::{Aabb, Vec3};
 use schnapps_core::primitives::make_box;
 use schnapps_core::{Animation, Ease, Motion, Pivot, Scene, Track, Unit};
@@ -143,7 +144,9 @@ fn played_file_matches_the_geometry_in_every_up_axis_and_unit() {
         s.set_animation(open_clip()).unwrap();
         let glb = Glb::read(&s.export_scene_glb_bytes(yup).unwrap());
         let k = unit.meters_per_unit();
+        assert!(s.posed("opn", 0.0).unwrap_err().to_string().contains("unknown animation 'opn' (animations: open)"));
         for (t, degrees, dx, dz) in [(0.0, 0.0, 0.0, 0.0), (0.1, 0.0, 0.15, 0.0), (1.0, 250.0, 0.3, -0.1), (1.2, 90.0, 0.3, -0.1), (1.5, 90.0, 0.3, -0.1)] {
+            let posed = s.posed("open", t).unwrap();
             for part in ["Body", "Lid", "Knob", "Latch"] {
                 let mut want = Aabb::empty();
                 for &v in &s.get_part(part).unwrap().verts {
@@ -157,6 +160,13 @@ fn played_file_matches_the_geometry_in_every_up_axis_and_unit() {
                     let p = p * k;
                     want.include(if yup && !y_up { Vec3::new(p.x, p.z, -p.y) } else { p });
                 }
+                // Previews and checks see the same pose as the file.
+                let mut seen = Aabb::empty();
+                for &p in &posed.get_part(part).unwrap().verts {
+                    let p = p * k;
+                    seen.include(if yup && !y_up { Vec3::new(p.x, p.z, -p.y) } else { p });
+                }
+                assert!(close(seen, want), "posed {part} at {t} s: {seen:?} != {want:?}");
                 let got = glb.bounds(part, 0, t);
                 assert!(close(got, want), "{part} at {t} s, y_up={y_up} yup={yup}: {got:?} != {want:?}");
             }
@@ -256,4 +266,56 @@ fn clips_follow_undo_renames_and_removed_parts() {
     s.set_animation(open_clip()).unwrap();
     s.rollback("still").unwrap();
     assert!(s.animations().is_empty());
+}
+
+#[test]
+fn instances_under_a_moving_part_follow_in_the_preview() {
+    let mut s = chest();
+    s.add_instances("Rivet", make_box(0.1, 0.1, 0.1, 1), vec![Trs::from_translation(Vec3::new(0.0, -0.5, 1.1))], Some("Body/Lid".into())).unwrap();
+    s.set_animation(open_clip()).unwrap();
+    let posed = s.posed("open", 1.5).unwrap();
+    let rivet = posed.placed_nodes().find(|n| n.name.starts_with("Rivet")).unwrap().world_mesh().aabb().center();
+    let want = (Vec3::new(0.0, -0.5, 1.1) - HINGE).rotate_x(-f64::to_radians(90.0)) + HINGE;
+    assert!((rivet - want).len() < 1e-9, "{rivet:?} != {want:?}");
+}
+
+#[test]
+fn a_still_shows_the_pose_and_a_video_holds_its_camera() {
+    let mut s = chest();
+    // The lid stays above the body, so the body's lower half is never covered.
+    let lid = turn("Lid", -Vec3::X, &[(0.0, 0.0), (1.0, 90.0)], Ease::Out);
+    s.set_animation(Animation { name: "open".into(), length: Some(1.5), tracks: vec![lid], ..Default::default() }).unwrap();
+    let mut o = LookOptions { size: 128, anim: Some("open".into()), ..Default::default() };
+    assert!(look(&s, &o).err().unwrap().contains("needs a time, 0..1.5 s"));
+    o.time = Some(1.5);
+    let still = look(&s, &o).unwrap();
+    // Hinge (0.5, 1.0): the knob top at z 1.4 swings back to y 0.9, the latch front at y -0.6 up to z 2.1.
+    assert!(still.text.contains("anim 'open' at 1.5 of 1.5 s") && still.text.contains("max 1.0000,0.9000,2.1000"), "{}", still.text);
+    o.time = Some(2.0);
+    assert!(look(&s, &o).err().unwrap().contains("outside animation 'open'"));
+
+    o.time = None;
+    for (view, orbit) in [("left", 0.0), ("34", 0.0), ("34", 90.0), ("-90,10", 360.0)] {
+        o.views = vec![view.into()];
+        let mut frames = Vec::new();
+        let text = look_video(&s, &o, 8.0, orbit, |f| {
+            frames.push(f.rgb.clone());
+            Ok(())
+        }).unwrap();
+        assert!(text.contains("13 frames of 128x150 at 8 fps"), "{text}");
+        assert_ne!(frames[0], frames[12]);
+        // The panel starts below its 22 px label. Its background is a fixed vertical ramp, so an
+        // unchanged border means that no part reached the edge of the picture in any frame.
+        let edge = |f: &[u8]| -> Vec<u8> {
+            (22..150).flat_map(|y| [0, 127].map(|x| f[(y * 128 + x) * 3])).chain((0..128).map(|x| f[(22 * 128 + x) * 3])).collect()
+        };
+        assert!(frames.iter().all(|f| edge(f) == edge(&frames[0])), "{view} orbit {orbit}");
+        if orbit == 0.0 {
+            // The body stands still: so do its lower pixels when the camera does not move.
+            let floor = |f: &[u8]| f[(125 * 128 * 3)..(140 * 128 * 3)].to_vec();
+            assert!(frames.iter().all(|f| floor(f) == floor(&frames[0])), "{view}");
+        }
+    }
+    assert!(look_video(&s, &o, 0.0, 0.0, |_| Ok(())).unwrap_err().contains("fps must be above 0"));
+    assert!(look_video(&s, &o, 1e9, 0.0, |_| Ok(())).unwrap_err().contains("too many"));
 }

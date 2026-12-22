@@ -220,6 +220,8 @@ fn tools_schema() -> Value {
                     "zoom": { "type": "number", "description": "Without ref: times closer (default 1)." },
                     "size": { "type": "integer", "description": "Panel width px, 64..1024 (default 512)." },
                     "tile": { "type": "integer", "description": "Contact-sheet tile px, 64..1024 (default min(size, 320))." },
+                    "anim": { "type": "string", "description": "Show the pose of this anim() clip at `time`." },
+                    "time": { "type": "number", "description": "Seconds into `anim`." },
                     "ref": { "type": "string", "description": "Reference PNG (sheet)." },
                     "ref_crop": { "type": ["string", "array"], "items": {}, "description": "Crop box per view: \"x,y,w,h\", [x,y,w,h] or a list of them." },
                     "calib": { "type": "string", "description": "Calibration JSON (default <ref>.calib.json)." },
@@ -630,12 +632,13 @@ fn multi_part_single_export_note(scene: &Scene, part: Option<&str>, is_scene: bo
         return None;
     }
     let count = scene.part_names().len();
-    if count <= 1 {
+    if count <= 1 && scene.animations().is_empty() {
         return None;
     }
     let last = scene.last_part_name().unwrap_or("last");
+    let clips = if scene.animations().is_empty() { "" } else { " and the animations" };
     Some(format!(
-        "NOTE: exported last part '{last}' only (parts={count}); pass scene=true for all parts"
+        "NOTE: exported last part '{last}' only (parts={count}); pass scene=true for all parts{clips}"
     ))
 }
 
@@ -732,7 +735,7 @@ const TOOL_ARGUMENTS: &[(&str, &[&str])] = &[
     ("tx", &["action", "tag"]),
     ("export", &["cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "part", "path", "paths", "scene", "sheet", "size", "view", "wire", "zoom"]),
     ("check", &["align", "budget", "calib", "code", "fill_holes", "hide", "out", "ref", "ref_crop", "render", "target_tris", "thresh", "view"]),
-    ("look", &["align", "calib", "code", "cols", "compare", "fill_holes", "focus", "grid", "hide", "highlight", "isolate", "labels", "no_ref", "no_tex", "ortho", "out", "part", "ref", "ref_crop", "save_calib", "sheet", "size", "thresh", "tile", "view", "wire", "zoom"]),
+    ("look", &["align", "anim", "calib", "code", "cols", "compare", "fill_holes", "focus", "grid", "hide", "highlight", "isolate", "labels", "no_ref", "no_tex", "ortho", "out", "part", "ref", "ref_crop", "save_calib", "sheet", "size", "thresh", "tile", "time", "view", "wire", "zoom"]),
 ];
 
 /// Refuse an argument the tool does not declare, so a typo (`stirct`) or an option the tool

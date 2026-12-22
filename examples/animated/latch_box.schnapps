@@ -1,0 +1,40 @@
+# A box that opens: the button is pressed, the latch flips up, the lid swings back.
+# Preview:  schnapps look --anim open --time 0.9 latch_box.schnapps
+# Video:    schnapps look --anim open --video open.mp4 --orbit 40 latch_box.schnapps
+# Export:   schnapps eval --strict --scene --out latch_box.glb latch_box.schnapps
+_paint = (0.30, 0.38, 0.42)
+_steel = (0.62, 0.63, 0.65)
+
+Body = box(0.40, 0.26, 0.16, z0=0)
+  | cut(box(0.37, 0.23, 0.16, z0=0.015))
+  | bevel(vertical, 0.008, segs=2)
+  | mat("Paint", color=_paint, metallic=0.2, roughness=0.55)
+
+# The hinge pin: every pivot below is a point on the real axis of its part.
+_hinge = (0, 0.138, 0.166)
+Pin = cyl(0.006, 0.30, axis=x, at=_hinge) | mat("Steel", color=_steel, metallic=0.9, roughness=0.35) | parent("Body")
+
+Lid = box(0.40, 0.26, 0.03, z0=0.161)
+  | bevel(vertical, 0.008, segs=2)
+  | bevel(top_rim, 0.005, segs=2)
+  | mat("Paint")
+  | pivot(_hinge) | parent("Body")
+Handle = tube([(-0.05,0,0.189), (-0.045,0,0.215), (0.045,0,0.215), (0.05,0,0.189)], r=0.005, segs=10, smooth=4)
+  | mat("Steel") | parent("Lid")
+
+Latch = box(0.045, 0.006, 0.055, at=(0, -0.136, 0.1575))
+  | bevel(sharp, 0.0015)
+  | mat("Steel") | pivot((0, -0.136, 0.181)) | parent("Lid")
+Button = cyl(0.009, 0.008, axis=y, at=(0, -0.134, 0.105)) | mat("Red", color=(0.6,0.1,0.08), roughness=0.4) | parent("Body")
+
+anim("open", length=1.5)
+  | slide("Button", dir="y", keys=[(0, 0), (0.1, 0.005), (0.25, 0)], ease="in_out")
+  | turn("Latch", axis="-x", keys=[(0.1, 0), (0.3, 130)], ease="out")
+  | turn("Lid", axis="-x", keys=[(0.3, 0), (1.05, 112), (1.3, 105)], ease="in_out")
+  | mark("release", 0.1)
+  | mark("open", 1.05)
+
+anim("close", length=0.8)
+  | turn("Lid", axis="-x", keys=[(0, 105), (0.5, 0)], ease="in")
+  | turn("Latch", axis="-x", keys=[(0.5, 130), (0.65, 0)], ease="in_out")
+  | mark("shut", 0.5)
