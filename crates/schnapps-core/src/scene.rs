@@ -2531,6 +2531,9 @@ impl Scene {
             let s = Self::group_path(&g);
             if s.is_empty() {
                 None
+            } else if self.parts.contains_key(&s) && !self.has_children_under(&s) {
+                // No such group, but a part: hang the copies on its node, wherever that is.
+                Some(self.part_node_path(&s))
             } else {
                 Some(s)
             }

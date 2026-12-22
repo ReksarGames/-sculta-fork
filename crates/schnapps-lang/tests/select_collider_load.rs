@@ -127,6 +127,21 @@ collider("Sock", name="Hull")
 }
 
 #[test]
+fn inst_group_finds_a_parented_part_by_name() {
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, r#"
+door = box(1,1,1, at=(5,0,0)) | group("door")
+base = box(2,2,0.1) | group("door")
+tray = box(1,1,0.1, at=(0,0,1)) | parent("base")
+inst(box(0.1,0.1,0.1), at=[(0,0,1.2),(0.2,0,1.2)], name="sock", group="tray")
+inst(box(0.1,0.1,0.1), at=(5,0,2), name="bolt", group="door")
+"#).unwrap();
+    assert_eq!(scene.inst_copies("sock")[1].group.as_deref(), Some("door/base/tray"));
+    // An existing group keeps its name, also when a part is called the same.
+    assert_eq!(scene.inst_copies("bolt")[0].group.as_deref(), Some("door"));
+}
+
+#[test]
 fn rename_names_a_mesh_in_a_loop() {
     let mut scene = Scene::new();
     eval_script(&mut scene, Dialect::Pipe, r#"
