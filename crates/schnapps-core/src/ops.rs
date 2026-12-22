@@ -3819,6 +3819,7 @@ fn decimate_to_goal(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.pivot = mesh.pivot;
+    out.glued = mesh.glued;
     out.render_meta = mesh.render_meta.clone();
     let mut remap: Vec<Option<usize>> = vec![None; verts.len()];
     for (ti, (t, mat_id, tags)) in tris.into_iter().enumerate() {

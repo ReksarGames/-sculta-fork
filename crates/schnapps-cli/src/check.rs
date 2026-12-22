@@ -7,22 +7,26 @@ use schnapps_lang::{eval_script_typed, Dialect};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "[--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--view V[;...]] [--align auto|bbox|calib] [--calib FILE] [--thresh N] [--no-fill-holes]] \
-[--budget \"Head=3000,A+B=2500\" | --budget-file FILE] [--target-tris MIN-MAX] [--hide A,B] [-o|--out OUT.glb] [--render PNG] <file.schnapps>";
+[--budget \"Head=3000,A+B=2500\" | --budget-file FILE] [--target-tris MIN-MAX] [--hide A,B] [-o|--out OUT.glb] [--render PNG] [--no-strict] <file.schnapps>";
 
 #[derive(Debug)]
 pub struct CheckArgs {
     pub opts: CheckOptions,
     pub file: String,
     pub render: Option<PathBuf>,
+    /// Refuse what `eval` refuses.
+    pub strict: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<CheckArgs, String> {
     let (mut look, mut file, mut render) = (LookOptions::default(), None, None);
     let mut opts = CheckOptions::default();
+    let mut strict = true;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         match a {
+            "--no-strict" => strict = false,
             "--no-fill-holes" => look.set("fill_holes", "false")?,
             "--ref" | "--ref-crop" | "--view" | "--align" | "--calib" | "--thresh" | "--budget" | "--budget-file" | "--target-tris" | "-o" | "--out"
             | "--render" | "--hide" => {
@@ -50,14 +54,15 @@ pub fn parse(args: &[String]) -> Result<CheckArgs, String> {
         return Err("--ref-crop needs --ref".into());
     }
     opts.render = render.is_some();
-    Ok(CheckArgs { opts, file: file.ok_or("missing input file")?, render })
+    Ok(CheckArgs { opts, file: file.ok_or("missing input file")?, render, strict })
 }
 
 /// `Err` = eval, export or reference failure (exit 1).
 pub fn run(args: &[String]) -> Result<String, String> {
-    let CheckArgs { opts, file, render } = parse(args)?;
+    let CheckArgs { opts, file, render, strict } = parse(args)?;
     let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read '{file}': {e}"))?;
     let mut scene = Scene::new();
+    scene.strict_manifold = strict;
     scene.script_dir = Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
     let obs = eval_script_typed(&mut scene, Dialect::Pipe, &src).map_err(|e| e.to_string())?;
     let res = check(&scene, Some(&obs), &opts)?;
@@ -104,6 +109,11 @@ mod tests {
         let out = dir.join("a.glb");
         let t = run(&s(&[f.to_str().unwrap(), "-o", out.to_str().unwrap()])).unwrap();
         assert!(out.exists() && t.contains("all watertight") && t.contains("tris 12"), "{t}");
+        // What strict eval refuses, check refuses too.
+        std::fs::write(&f, "a = box(1,1,1) | array(2, (0.5,0,0), union=false)\n").unwrap();
+        let err = run(&s(&[f.to_str().unwrap()])).unwrap_err();
+        assert!(err.contains("invariant violation"), "{err}");
+        assert!(run(&s(&[f.to_str().unwrap(), "--no-strict"])).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

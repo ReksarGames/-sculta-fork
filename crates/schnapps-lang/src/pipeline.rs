@@ -3564,14 +3564,29 @@ impl<'a> Parser<'a> {
                     _ => return Err(format!("{ctx}: collider kind must be \"convex\", \"box\" or \"trimesh\", got '{kind}'")),
                 };
                 if !only {
+                    if !self.scene.inst_copies(&part).is_empty() {
+                        return Err(format!("{ctx}: '{part}' is an inst() set; its copies need only=true"));
+                    }
                     // Godot keeps the mesh and adds a body to it: tag the visual part itself.
                     let new = format!("{part}{suffix}");
                     self.rename_part(&part, &new, &ctx)?;
                     return Ok(Val::Str(new));
                 }
-                let src = self.scene.get_part(&part).map_err(|e| format!("{ctx}: {e}"))?.clone();
-                let max_faces = kw.get("faces").map(|v| v.as_num(&ctx)).transpose()?
-                    .unwrap_or(if kind == "trimesh" { 2000.0 } else { 200.0 }).max(4.0) as usize;
+                let max_faces = match kw.get("faces") {
+                    Some(Val::Num(n)) => n.max(4.0) as usize,
+                    Some(_) => return Err(format!(
+                        "{ctx}: faces= here is a number, the most triangles of the collider, not a selection. For a collider over a region, model its shape as a part, then rename(\"Shape\", \"{part}_col{suffix}\") and parent() it"
+                    )),
+                    None if kind == "trimesh" => 2000,
+                    // Physics engines take at most 256 vertices in a hull.
+                    None => 500,
+                };
+                // Copies of an inst() set get a collider each, under the group they are in.
+                let copies = self.scene.inst_copies(&part).to_vec();
+                let src = match copies.first() {
+                    Some(copy) => copy.mesh.clone(),
+                    None => self.scene.get_part(&part).map_err(|e| format!("{ctx}: {e}"))?.clone(),
+                };
                 let op_id = self.scene.next_op();
                 let mut col = if kind == "box" {
                     let bb = src.aabb();
@@ -3579,6 +3594,15 @@ impl<'a> Parser<'a> {
                     let mut b = schnapps_core::primitives::make_box(sz.x.max(1e-6), sz.y.max(1e-6), sz.z.max(1e-6), op_id);
                     b.translate(bb.center());
                     b
+                } else if kind == "convex" {
+                    let (hull, miss) = schnapps_core::hull::convex_hull(&src.verts, max_faces, op_id)
+                        .ok_or(format!("{ctx}: '{part}' is flat, so it has no convex hull; use \"box\""))?;
+                    if miss > 0.0 {
+                        self.scene.push_note(format!(
+                            "{ctx}: the hull stops at {max_faces} triangles and '{part}' sticks out by up to {miss:.2e}; faces= sets the limit"
+                        ));
+                    }
+                    hull
                 } else if src.faces.len() > max_faces {
                     schnapps_core::ops::decimate_mesh(&src, 1.0, Some(max_faces), op_id).unwrap_or_else(|e| {
                         self.scene.push_warning(format!("{ctx}: decimate failed ({e}); collider keeps all {} faces", src.faces.len()));
@@ -3592,19 +3616,29 @@ impl<'a> Parser<'a> {
                 }
                 col.materials.clear();
                 col.pivot = src.pivot;
-                let name = match kw.get("name") {
-                    Some(v) => format!("{}{suffix}", v.as_str(&ctx)?),
-                    None => format!("{part}_col{suffix}"),
-                };
+                let named = kw.get("name").map(|v| v.as_str(&ctx)).transpose()?;
+                let base = |node: &str| named.map_or(format!("{node}_col"), str::to_string);
                 let group = self.scene.part_group(&part).map(str::to_string);
-                self.scene.set_part(name.clone(), col).map_err(|e| self.map_scene_err(&ctx, e))?;
-                if let Some(g) = group {
-                    self.scene.set_part_group(&name, &g).map_err(|e| format!("{ctx}: {e}"))?;
+                let placed: Vec<(String, PolyMesh, Option<String>)> = if copies.is_empty() {
+                    vec![(format!("{}{suffix}", base(&part)), col, group)]
+                } else {
+                    let index = |i: usize| if named.is_some() && copies.len() > 1 { format!("_{i}") } else { String::new() };
+                    copies.iter().enumerate()
+                        .map(|(i, c)| (format!("{}{}{suffix}", base(&c.name), index(i)), c.trs.transform_mesh(&col), c.group.clone()))
+                        .collect()
+                };
+                let mut names = Vec::new();
+                for (name, mesh, group) in placed {
+                    self.scene.set_part(name.clone(), mesh).map_err(|e| self.map_scene_err(&ctx, e))?;
+                    if let Some(g) = group {
+                        self.scene.set_part_group(&name, &g).map_err(|e| format!("{ctx}: {e}"))?;
+                    }
+                    if copies.is_empty() && name != part {
+                        self.scene.set_collider_part(&name, &part);
+                    }
+                    names.push(Val::Str(name));
                 }
-                if name != part {
-                    self.scene.set_collider_part(&name, &part);
-                }
-                return Ok(Val::Str(name));
+                return Ok(if names.len() == 1 { names.pop().unwrap() } else { Val::List(names) });
             }
             "between" => {
                 let a = kw

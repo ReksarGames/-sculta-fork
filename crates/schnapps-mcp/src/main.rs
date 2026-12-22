@@ -241,6 +241,7 @@ fn tools_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string", "description": "Check this script in a scratch scene (session scene unchanged)." },
+                    "strict": { "type": "boolean", "description": "For code: refuse what eval refuses (default true)." },
                     "ref": { "type": "string", "description": "Reference PNG (sheet)." },
                     "ref_crop": { "type": ["string", "array"], "items": {}, "description": "Crop box per view: \"x,y,w,h\", [x,y,w,h] or a list of them." },
                     "view": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Views to compare, one per crop (front|back|left|right|top|AZ,EL)." },
@@ -338,6 +339,7 @@ fn check_tool(scene: &mut Scene, args: &Value) -> Result<ToolOk, String> {
         match k.as_str() {
             _ if v.is_null() => {}
             "code" => code = Some(text(k, v)?),
+            "strict" => {}
             "out" => opts.out = Some(PathBuf::from(text(k, v)?)),
             "render" => render = Some(text(k, v)?),
             "hide" => opts.hide.extend(look_arg_text(v).split([',', ';']).map(str::trim).filter(|n| !n.is_empty()).map(String::from)),
@@ -369,6 +371,7 @@ fn check_tool(scene: &mut Scene, args: &Value) -> Result<ToolOk, String> {
     let res = match code {
         Some(src) => {
             let mut scratch = Scene::new();
+            scratch.strict_manifold = opt_bool(args, "strict")?.unwrap_or(true);
             scratch.set_fs_import_roots(scene.fs_import_roots().to_vec());
             scratch.allow_fs_import = scene.allow_fs_import;
             let obs = eval_script(&mut scratch, Dialect::Pipe, &src).map_err(|e| format!("ERR: {e}"))?;
@@ -734,7 +737,7 @@ const TOOL_ARGUMENTS: &[(&str, &[&str])] = &[
     ("inspect", &["lint", "part", "topic"]),
     ("tx", &["action", "tag"]),
     ("export", &["cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "part", "path", "paths", "scene", "sheet", "size", "view", "wire", "zoom"]),
-    ("check", &["align", "budget", "calib", "code", "fill_holes", "hide", "out", "ref", "ref_crop", "render", "target_tris", "thresh", "view"]),
+    ("check", &["align", "budget", "calib", "code", "fill_holes", "hide", "out", "ref", "ref_crop", "render", "strict", "target_tris", "thresh", "view"]),
     ("look", &["align", "anim", "calib", "code", "cols", "compare", "fill_holes", "focus", "grid", "hide", "highlight", "isolate", "labels", "no_ref", "no_tex", "ortho", "out", "part", "ref", "ref_crop", "save_calib", "sheet", "size", "thresh", "tile", "time", "view", "wire", "zoom"]),
 ];
 

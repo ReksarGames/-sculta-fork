@@ -2486,6 +2486,11 @@ impl Scene {
         Ok(())
     }
 
+    /// Copies of the instance set `name`; empty when there is no such set.
+    pub fn inst_copies(&self, name: &str) -> &[SceneInstance] {
+        self.instances.get(name).map_or(&[], Vec::as_slice)
+    }
+
     /// Look up the hierarchical group path assigned to a named part, if any.
     pub fn part_group(&self, name: &str) -> Option<&str> {
         self.part_groups.get(name).map(String::as_str)

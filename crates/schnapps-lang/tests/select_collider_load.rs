@@ -78,10 +78,52 @@ collider("lamp", "convex", only=false)
         (r#"collider("door", "box", only=false)"#, "only=true"),
         (r#"collider("nope")"#, "nope"),
         (r#"collider(box(1,1,1))"#, "not a scene part"),
+        (r#"collider("door", faces=facing((0,0,1)))"#, "not a selection"),
     ] {
         let err = eval_script(&mut scene, Dialect::Pipe, bad).unwrap_err();
         assert!(err.contains(needle), "{bad}: {err}");
     }
+}
+
+#[test]
+fn convex_collider_is_a_hull_that_strict_eval_accepts() {
+    let mut scene = Scene::new();
+    scene.strict_manifold = true;
+    let obs = eval_script(&mut scene, Dialect::Pipe, r#"
+wheel = torus(0.2, 0.02, segs=48) | join([cyl(0.04, 0.1), box(0.4, 0.02, 0.02)])
+collider(wheel)
+collider(wheel, "trimesh", faces=300)
+"#).unwrap();
+    let (part, hull) = (scene.get_part("wheel").unwrap(), scene.get_part("wheel_col-convcolonly").unwrap());
+    assert!(hull.faces.len() <= 500);
+    let (a, b) = (part.aabb(), hull.aabb());
+    assert!((a.size() - b.size()).len() < 2e-3, "{a:?} {b:?}");
+    assert!(obs.text.contains("sticks out by up to"), "{}", obs.text);
+    assert!(scene.get_part("wheel_col-colonly").unwrap().faces.len() <= 300);
+    // Below the limit the hull is exact.
+    let obs = eval_script(&mut scene, Dialect::Pipe, "L = box(1,1,1) | cut(box(1,1,1), at=(0.5,0,0.5))\ncollider(L)").unwrap();
+    assert!(!obs.text.contains("sticks out"), "{}", obs.text);
+    let hull = schnapps_core::MeshInvariants::compute(scene.get_part("L_col-convcolonly").unwrap());
+    assert!((hull.signed_volume - 0.875).abs() < 1e-9, "{hull:?}");
+}
+
+#[test]
+fn collider_of_an_instance_set_follows_every_copy() {
+    let mut scene = Scene::new();
+    eval_script(&mut scene, Dialect::Pipe, r#"
+tray = box(1,1,0.1)
+_s = cyl(0.1, 0.2)
+inst(_s, at=[(-0.3,0,0.2),(0.3,0,0.2)], name="Sock")
+parent("Sock", "tray")
+names = collider("Sock", "box")
+collider("Sock", name="Hull")
+"#).unwrap();
+    for (name, x) in [("Sock_0_col-convcolonly", -0.3), ("Sock_1_col-convcolonly", 0.3), ("Hull_0-convcolonly", -0.3)] {
+        let c = scene.get_part(name).unwrap().aabb().center();
+        assert!((c - schnapps_core::math::Vec3::new(x, 0.0, 0.2)).len() < 1e-9, "{name} {c:?}");
+        assert_eq!(scene.part_group(name), Some("tray"));
+    }
+    assert!(eval_script(&mut scene, Dialect::Pipe, "collider(\"Sock\", only=false)").unwrap_err().contains("only=true"));
 }
 
 #[test]
