@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 pub const USAGE: &str = "[--view 34|front|back|left|right|top|iso|AZ,EL[;...]|sheet] [--sheet \"34,left,front\"] \
-[--part NAME [--isolate]] [--hide A,B] [--cols N] [--tile PX] [--zoom F] [--size PX] [--ortho|--persp] [--focus A,B] [--highlight A,B] [--wire] [--labels] \
+[--part NAME [--isolate]] [--hide \"A,B*\"] [--colliders] [--cols N] [--tile PX] [--zoom F] [--size PX] [--ortho|--persp] [--focus A,B] [--highlight A,B] [--wire] [--labels] \
 [--grid] [--no-ref] [--no-tex] [--no-outline] [--no-ao] [--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--calib FILE] [--save-calib] [--align auto|bbox|calib] \
 [--compare full|overlay] [--thresh N] [--no-fill-holes]] \
 [--anim CLIP --time SEC | --anim CLIP [--video OUT.mp4] [--frames DIR] [--fps N] [--orbit DEG]] [--out|-o PNG] <file.schnapps>";
@@ -50,6 +50,7 @@ pub fn parse(args: &[String]) -> Result<LookArgs, String> {
             "--ortho" => opts.set("ortho", "true")?,
             "--persp" => opts.set("ortho", "false")?,
             "--wire" => opts.set("wire", "true")?,
+            "--colliders" => opts.set("colliders", "true")?,
             "--labels" => opts.set("labels", "true")?,
             "--grid" => opts.set("grid", "true")?,
             "--no-ref" => opts.set("no_ref", "true")?,

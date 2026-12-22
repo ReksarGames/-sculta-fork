@@ -54,7 +54,7 @@ The default `quad` shows front, right, top and isometric views. When a projected
 
 - Native: `schnapps render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 - Native explicit camera: `schnapps render --camera frame.json --out preview.png scene.schnapps`.
-- Part exclusion and compact sheets: `schnapps render --sheet "34,front,left,top" --cols 2 --hide Lid,Glass --out sheet.png scene.schnapps`; `schnapps look --view sheet --tile 256 --cols 3 --hide Lid scene.schnapps` (sheet tiles default to 320 px). Transparent materials (`alpha<1`, `transmission`) are drawn blended over what is behind.
+- Part exclusion and compact sheets: `schnapps render --sheet "34,front,left,top" --cols 2 --hide Lid,Glass --out sheet.png scene.schnapps`; `schnapps look --view sheet --tile 256 --cols 3 --hide Lid scene.schnapps` (sheet tiles default to 320 px). In `--hide`, `*` stands for any text (`--hide "Bolt*"`). `collider()` nodes are drawn only with `--colliders` or when named by `--part`, `--focus` or `--highlight`. Transparent materials (`alpha<1`, `transmission`) are drawn blended over what is behind.
   One file describes one frame, e.g.
   `{"eye":[3,-4,2],"target":[0,0,0],"up":[0,0,1],"width":800,"height":600,"ortho_height":4}`.
   Vectors use Schnapps scene units and axes (Z up). Supply exactly one vertical projection

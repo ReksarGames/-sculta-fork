@@ -7,7 +7,7 @@ use schnapps_lang::{eval_script_typed, Dialect};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "[--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--view V[;...]] [--align auto|bbox|calib] [--calib FILE] [--thresh N] [--no-fill-holes]] \
-[--budget \"Head=3000,A+B=2500\" | --budget-file FILE] [--target-tris MIN-MAX] [--hide A,B] [-o|--out OUT.glb] [--render PNG] [--no-strict] <file.schnapps>";
+[--budget \"Head=3000,A+B=2500\" | --budget-file FILE] [--target-tris MIN-MAX] [--hide \"A,B*\"] [-o|--out OUT.glb] [--render PNG] [--no-strict] <file.schnapps>";
 
 #[derive(Debug)]
 pub struct CheckArgs {

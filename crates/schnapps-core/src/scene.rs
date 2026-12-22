@@ -2066,19 +2066,19 @@ impl Scene {
         Ok(out)
     }
 
-    /// [`Scene::look_parts`] as the renderer sees them: without the `hide` parts (unknown names
-    /// are an error) and, in a Y-up scene, turned to Schnapps's Z-up so views match glTF/Godot.
-    pub fn view_parts(&self, hide: &[String]) -> Result<Vec<(String, Arc<PolyMesh>)>, SceneError> {
+    /// [`Scene::look_parts`] as the renderer sees them for `o` and the isolated part `only`: without
+    /// colliders and the `hide` parts (a mask that matches nothing is an error) and, in a Y-up scene, turned to Schnapps's Z-up so views match glTF/Godot.
+    pub fn view_parts(&self, o: &crate::render::look::RenderOptions, only: Option<&str>) -> Result<Vec<(String, Arc<PolyMesh>)>, SceneError> {
         let mut named = self.look_parts()?;
-        for h in hide {
-            if !named.iter().any(|(n, _)| n == h) {
+        for h in &o.hide {
+            if !named.iter().any(|(n, _)| crate::render::look::like(h, n)) {
                 let all: Vec<&str> = named.iter().map(|(n, _)| n.as_str()).collect();
                 return Err(SceneError::UnknownPart(h.clone(), all.join(", ")));
             }
         }
-        named.retain(|(n, _)| !hide.contains(n));
+        named.retain(|(n, _)| !o.hides(n, only));
         if named.is_empty() {
-            return Err(SceneError::OpFailed("hide: every part is hidden, nothing to draw".into()));
+            return Err(SceneError::OpFailed("hide: every part is hidden, nothing to draw (collider nodes show with colliders=true)".into()));
         }
         if self.export_settings.y_up {
             for (_, m) in &mut named {
@@ -2110,7 +2110,7 @@ impl Scene {
         only: Option<&str>,
     ) -> Result<crate::render::look::Image, SceneError> {
         use crate::render::look::{render_look, render_sheet, LookPart};
-        let mut named = self.view_parts(&o.hide)?;
+        let mut named = self.view_parts(o, only)?;
         if let Some(p) = only {
             if !named.iter().any(|(n, _)| n == p) {
                 let all: Vec<&str> = named.iter().map(|(n, _)| n.as_str()).collect();

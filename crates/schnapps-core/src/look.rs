@@ -98,14 +98,14 @@ impl Default for LookOptions {
 pub const LOOK_KEYS: &[&str] = &[
     "view", "part", "isolate", "sheet", "zoom", "size", "ref", "ref_crop", "calib", "save_calib", "align", "compare", "thresh",
     "fill_holes", "ortho", "focus", "highlight", "wire", "labels", "grid", "refs", "no_ref", "textures", "no_tex", "outline",
-    "ao", "hide", "cols", "tile", "anim", "time",
+    "ao", "hide", "colliders", "cols", "tile", "anim", "time",
 ];
 
 /// Default contact-sheet tile px (a 6-view sheet is 3x2 tiles = 960x640).
 pub const SHEET_TILE: usize = 320;
 
 /// Keys handed to [`RenderOptions::set`].
-const RENDER_KEYS: &[&str] = &["ortho", "focus", "highlight", "wire", "labels", "grid", "refs", "no_ref", "textures", "no_tex", "outline", "ao", "hide", "cols"];
+const RENDER_KEYS: &[&str] = &["ortho", "focus", "highlight", "wire", "labels", "grid", "refs", "no_ref", "textures", "no_tex", "outline", "ao", "hide", "colliders", "cols"];
 
 /// One-line help shared by the CLI and the MCP schema.
 pub const LOOK_HELP: &str = "view: 34 (front-left 3/4)|front|back|left|right|top|iso|AZ,EL|sheet (several: ';'); \
@@ -114,7 +114,7 @@ size: panel/tile width px (64..1024); ref: reference PNG; ref_crop: X,Y,W,H per 
 calib: calibration JSON (default <ref>.calib.json); save_calib: store this call's transform per view; \
 align: auto|bbox|calib; compare: full|overlay; thresh: reference background distance (default 15); \
 fill_holes: true|false; renderer: ortho, focus, highlight, wire, labels, grid, no_ref (hide refimage planes), no_tex, \
-outline, ao; hide: leave these parts out (A,B); cols: panels/tiles per row (default up to 3); \
+outline, ao; hide: leave these parts out (A,B; * = any text); colliders: draw collider nodes too; cols: panels/tiles per row (default up to 3); \
 tile: sheet tile px (default min(size, 320)); anim, time: the pose of this anim() clip at this second";
 
 fn parse_bool(key: &str, v: &str) -> Result<bool, String> {
@@ -684,7 +684,7 @@ pub fn look_video(scene: &Scene, o: &LookOptions, fps: f64, orbit: f64, mut emit
         r.set_view(v)?;
         // A reference plane is placed by the model's bounds, which change with the pose.
         (r.zoom, r.refs) = (o.zoom, false);
-        let framed = |n: &str| !r.hide.iter().any(|h| h == n) && only.is_none_or(|p| p == n) && (r.focus.is_empty() || r.focus.iter().any(|f| f == n));
+        let framed = |n: &str| !r.hides(n, only) && only.is_none_or(|p| p == n) && (r.focus.is_empty() || r.focus.iter().any(|f| f == n));
         let pts = scene.clip_extent(clip, framed);
         let sweep: Vec<f64> = (0..if orbit == 0.0 { 1 } else { frames }).map(|i| r.az + turned(i)).collect();
         hold_camera(&mut r, &pts, &sweep).map_err(|e| format!("look: {e}"))?;
@@ -728,9 +728,9 @@ pub fn look(scene: &Scene, o: &LookOptions) -> Result<LookOutput, String> {
 
 /// `caption` goes after the view name above each panel.
 fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutput, String> {
-    // The renderer's parts (minus `hide`; turned Z-up in a Y-up scene), so the IoU mask matches.
+    // The renderer's parts (minus `hide` and colliders; turned Z-up in a Y-up scene), so the IoU mask matches.
     let mut mesh: Option<PolyMesh> = None;
-    for (n, m) in scene.view_parts(&o.render.hide).map_err(|e| e.to_string())? {
+    for (n, m) in scene.view_parts(&o.render, o.part.as_deref()).map_err(|e| e.to_string())? {
         if o.part.as_deref().is_none_or(|p| p == n) {
             match &mut mesh {
                 None => mesh = Some((*m).clone()),
@@ -969,6 +969,28 @@ mod tests {
     }
 
     #[test]
+    fn colliders_are_drawn_on_request_and_hide_takes_masks() {
+        let mut scene = Scene::new();
+        for name in ["Lid", "Lid_col-convcolonly", "Base_col-colonly", "Hook-convcol"] {
+            scene.set_part(name, crate::primitives::make_box(1.0, 1.0, 1.0, 1)).unwrap();
+        }
+        let drawn = |set: &[(&str, &str)], only: Option<&str>| {
+            let mut o = LookOptions::default();
+            set.iter().for_each(|(k, v)| o.set(k, v).unwrap());
+            scene.view_parts(&o.render, only).map(|p| p.into_iter().map(|(n, _)| n).collect::<Vec<_>>().join(" ")).map_err(|e| e.to_string())
+        };
+        // `-convcol` keeps its mesh in game, so it stays in view.
+        assert_eq!(drawn(&[], None).unwrap(), "Lid Hook-convcol");
+        assert_eq!(drawn(&[("colliders", "true")], None).unwrap().split(' ').count(), 4);
+        assert_eq!(drawn(&[("highlight", "Lid_col-convcolonly")], None).unwrap(), "Lid Lid_col-convcolonly Hook-convcol");
+        assert_eq!(drawn(&[], Some("Base_col-colonly")).unwrap(), "Lid Base_col-colonly Hook-convcol");
+        assert_eq!(drawn(&[("colliders", "true"), ("hide", "*_col*,H*k-*")], None).unwrap(), "Lid");
+        assert_eq!(drawn(&[("hide", "Lid_col-convcolonly")], None).unwrap(), "Lid Hook-convcol");
+        assert!(drawn(&[("hide", "*x*")], None).unwrap_err().contains("unknown part '*x*'"));
+        assert!(drawn(&[("hide", "*")], None).unwrap_err().contains("every part is hidden"));
+    }
+
+    #[test]
     fn hide_cols_tile_and_y_up() {
         let mut scene = Scene::new();
         scene.set_part("a", crate::primitives::make_box(1.0, 3.0, 1.0, 1)).unwrap();
@@ -1004,10 +1026,10 @@ mod tests {
         assert!(look(&scene, &v).is_err());
         // y_up: the renderer turns the scene Z-up (Y height becomes Z), the text keeps script axes.
         scene.export_settings.y_up = true;
-        let parts = scene.view_parts(&["b".to_string()]).unwrap();
+        v.set("hide", "b").unwrap();
+        let parts = scene.view_parts(&v.render, None).unwrap();
         let bb = parts[0].1.aabb();
         assert!((bb.size().z - 3.0).abs() < 1e-9 && (bb.size().y - 1.0).abs() < 1e-9);
-        v.set("hide", "b").unwrap();
         let text = dims_in(&scene, &v).2;
         assert!(text.contains("bbox 1.0000 x 3.0000 x 1.0000") && text.contains("axes: y_up"), "{text}");
     }

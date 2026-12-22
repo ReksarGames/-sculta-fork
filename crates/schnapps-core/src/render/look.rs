@@ -148,10 +148,19 @@ pub struct RenderOptions {
     pub px_per_unit: Option<f64>,
     /// Perspective with `target`: exact eye distance in model units (no fitting, no zoom).
     pub distance: Option<f64>,
-    /// Parts left out of the image (the inverse of `focus`/`isolate`).
+    /// Parts left out of the image (the inverse of `focus`/`isolate`); `*` stands for any text.
     pub hide: Vec<String>,
+    /// Draw collider-only nodes; otherwise only one named by `focus`, `highlight` or `isolate` is.
+    pub colliders: bool,
     /// Contact-sheet columns; `None` = [`sheet_cols`].
     pub cols: Option<usize>,
+}
+
+/// `name` matches `mask`, where `*` stands for any text.
+pub(crate) fn like(mask: &str, name: &str) -> bool {
+    let Some((head, rest)) = mask.split_once('*') else { return mask == name };
+    let Some(tail) = name.strip_prefix(head) else { return false };
+    tail.char_indices().map(|(i, _)| i).chain([tail.len()]).any(|i| like(rest, &tail[i..]))
 }
 
 impl Default for RenderOptions {
@@ -181,6 +190,7 @@ impl Default for RenderOptions {
             px_per_unit: None,
             distance: None,
             hide: Vec::new(),
+            colliders: false,
             cols: None,
         }
     }
@@ -252,7 +262,7 @@ impl RenderOptions {
 
     /// Set one option by name from text: the shared vocabulary of CLI flags (`--key value`)
     /// and MCP arguments. Keys: `size`, `width`, `height`, `view`, `az`, `el`, `ortho`,
-    /// `persp`, `zoom`, `target` ("x,y,z"), `focus`/`highlight`/`hide` ("A,B"), `cols`, `textures`, `outline`,
+    /// `persp`, `zoom`, `target` ("x,y,z"), `focus`/`highlight`/`hide` ("A,B"), `colliders`, `cols`, `textures`, `outline`,
     /// `ao`, `wire`/`wireframe`, `labels`, `grid`, `scale_bar`, `refs`, `info`, `title`.
     /// Boolean keys accept an empty value as true.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -297,6 +307,7 @@ impl RenderOptions {
             "focus" | "part" => self.focus = parse_list(value),
             "highlight" => self.highlight = parse_list(value),
             "hide" => self.hide = parse_list(value),
+            "colliders" => self.colliders = parse_bool(&key, value)?,
             "cols" => {
                 let n = parse_num(&key, value)?;
                 if n.fract() != 0.0 || !(1.0..=8.0).contains(&n) {
@@ -320,6 +331,12 @@ impl RenderOptions {
             _ => return Err(format!("unknown render option '{key}'")),
         }
         Ok(())
+    }
+
+    /// True when `name` stays out of an image of these options, or of the part `only`.
+    pub(crate) fn hides(&self, name: &str, only: Option<&str>) -> bool {
+        let named = || only == Some(name) || self.focus.iter().chain(&self.highlight).any(|n| n == name);
+        self.hide.iter().any(|mask| like(mask, name)) || (name.ends_with("colonly") && !self.colliders && !named())
     }
 
     /// Columns of a sheet with `n` tiles: `cols` when set, else [`sheet_cols`].

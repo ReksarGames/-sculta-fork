@@ -170,7 +170,7 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
     lines.extend(hint);
 
     // Bbox in script coordinates (the renderer's parts, turned back from Z-up).
-    let parts = scene.view_parts(&[]).map_err(|e| e.to_string())?;
+    let parts = scene.view_parts(&crate::render::look::RenderOptions { colliders: true, ..Default::default() }, None).map_err(|e| e.to_string())?;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for (_, m) in &parts {
         for v in &m.verts {
