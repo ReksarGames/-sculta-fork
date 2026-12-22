@@ -140,6 +140,7 @@ Query via `schnapps spec --topic <name>`, `npx schnapps-3d spec --topic <name>`,
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)`, `bake_ao`, `bake_ao_tex(size=1024)`, `bake_normal(from=, to=, size=1024, cage=0.01, uv="auto"\|1)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, and `.svg`, `exportSceneBytes(format)` in JS/TS); `_`-prefixed locals and `del("name")`. |
+| `anim` | `anim` | `anim("name", length=, loop=)` with `turn(part, axis=, keys=, ease=)`, `slide(part, dir=, keys=, ease=)`, `mark(name, time)`: moving rigid parts in the scene `.glb`. |
 
 ## Invariant metrics (`MeshInvariants`)
 
@@ -197,7 +198,8 @@ Schnapps exports `.3mf` for slicers. To load the geometry back into Schnapps at 
 | UV coordinates (`TEXCOORD_0`) | Yes | Yes | Imported UVs are kept, with the `KHR_texture_transform` of the material's images applied to them; `\| unwrap(...)` replaces them with new LSCM UVs. |
 | Normals (`NORMAL`) & tangents (`TANGENT`) | Dropped | Recomputed on export | By default, angle-weighted normals smooth edges under 35 degrees. Use `\| smooth(angle)` or `\| flat()` on a part. A standalone `smooth(...)` or `flat()` sets the scene default. Primitives with UVs get tangents, including those with imported UVs. Use `\| unwrap(...)` or `\| tangents(...)` to generate them. |
 | Vertex colors (`COLOR_0`) | Yes | Yes, for parts that have them | `\| vcolor(...)` paints per-corner colors. Moving, rotating, scaling, `smooth()`, `mirror()`, `decimate()` and booleans (`add`, `cut`, `intersect`) preserve them. Booleans interpolate colors on split faces. Faces from an unpainted part keep their material color. |
-| Skeletons, skin weights (`JOINTS_0`/`WEIGHTS_0`), morph targets, animations, cameras & lights | Dropped | Not exported | Handled downstream in Blender or dedicated companion tools. |
+| Animations | Dropped | Rigid `anim()` clips, with `--scene` | See [Animation](../ANIMATION.md). |
+| Skeletons, skin weights (`JOINTS_0`/`WEIGHTS_0`), morph targets, cameras & lights | Dropped | Not exported | Handled downstream in Blender or dedicated companion tools. |
 
 Import safety budgets (`crates/schnapps-core/src/import.rs`): 32 MB max file size, 200,000 faces per import, 4,096 mesh instances, and 16,384 node visits.
 
@@ -210,4 +212,4 @@ A primitive accepts up to 512 placements in `at=[...]`. Boolean batches allow 51
 Schnapps focuses on fast headless procedural solid/mesh modeling, strict-by-default manifold booleans, CAD/slicer exports, engineering blueprints, and lightweight studio previews:
 
 - **Use Schnapps** to construct parametric geometry, run CSG booleans/bevels/shells, verify watertightness and clearances, and export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png`, or hand-off `.blend` files.
-- **Hand off to Blender or companion tools** for opening/editing existing `.blend` scenes, rigging and skinning, keyframe animation, organic sculpting, image texture painting / map baking, and final path-traced rendering. See [`ROADMAP.md`](../../ROADMAP.md) for the companion-app boundary and the [Goal Planner guide](../../examples/goal-planner/README.md) for multi-engine pipelines (`Hullyeah` for mesh conditioning/colliders, `BoneDry` for rigging/animation, `Jolteon` for lighting/rendering).
+- **Hand off to Blender or companion tools** for opening/editing existing `.blend` scenes, rigging and skinning, keyframe animation of skinned bodies, organic sculpting, image texture painting / map baking, and final path-traced rendering. See [`ROADMAP.md`](../../ROADMAP.md) for the companion-app boundary and the [Goal Planner guide](../../examples/goal-planner/README.md) for multi-engine pipelines (`Hullyeah` for mesh conditioning/colliders, `BoneDry` for rigging/animation, `Jolteon` for lighting/rendering).

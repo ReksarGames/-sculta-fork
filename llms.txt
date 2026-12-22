@@ -39,6 +39,10 @@ cargo build --release
 # One compact text report per iteration (eval, GLB re-check, tris vs budget/target, lint, bbox, IoU per reference view; PNG only with --render)
 ./target/release/schnapps check script.schnapps -o part.glb --budget "Head=3000,Grip+Strap=2500" --target-tris 13000-15000 --ref sheet.png --ref-crop "822,38,126,401" --view left [--hide A,B]
 
+# Pose or video of an anim() clip (video needs ffmpeg; --frames DIR writes PNGs)
+./target/release/schnapps look --anim open --time 0.4 -o pose.png script.schnapps
+./target/release/schnapps look --anim open --video open.mp4 --orbit 40 script.schnapps
+
 # Run stdio MCP server (4 tools: eval, inspect, tx, export)
 ./target/release/schnapps-mcp
 ```
@@ -90,6 +94,6 @@ cargo build --release
 ## MCP Tools (`schnapps-mcp`, 721 o200k tokens total)
 
 1. `eval({ code, strict? })` — Run transactional Schnapps-Pipe code (auto-rollback on error; scalar variables persist across calls); returns compact ~100-token diff (`V`, `F`, `WT`, `NM`, `B`, `g` genus, `vol`, `bbox`, `size`, tags, query results).
-2. `inspect({ part?, topic? })` — Return current scene summary without mutating state, compiled CAD facts for `part` (planes, bores/bosses, symmetry, wall thickness), or an on-demand domain spec (`deform|curves|uv|remesh|scene`).
+2. `inspect({ part?, topic? })` — Return current scene summary without mutating state, compiled CAD facts for `part` (planes, bores/bosses, symmetry, wall thickness), or an on-demand domain spec (`deform|curves|uv|remesh|scene|anim`).
 3. `tx({ action: "checkpoint"|"rollback"|"undo"|"reset", tag? })` — Instant O(1) copy-on-write state control (snapshots both geometry and scalar variables).
 4. `export({ path, part?, scene?, size? })` — Export to `.glb` (PBR + UVs via `unwrap()`), `.step`, `.3mf`, `.stl`, `.obj`, `.svg` blueprint, `.blend` (via Blender bridge), or render a 4-view `.png` preview (`scene: true` exports/renders all named parts together for `.glb`, `.blend`, `.png`, and `.svg`).

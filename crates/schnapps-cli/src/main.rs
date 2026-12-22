@@ -168,7 +168,7 @@ fn print_help() {
          EXAMPLES:\n\
            schnapps eval --scene --out scene.glb --render preview.png scene.schnapps\n\
            schnapps check m.schnapps -o m.glb --target-tris 13000-15000 --budget \"Head=3000\" --ref sheet.png --ref-crop 822,38,126,401 --view left --hide Guide\n\
-           schnapps spec --topic deform     # also: curves, uv, remesh, scene, organic\n\
+           schnapps spec --topic deform     # also: curves, uv, remesh, scene, organic, anim\n\
          \n\
          EXIT CODES:\n\
            0  Success\n\
@@ -253,7 +253,7 @@ fn main() {
                     }
                     "--topic" | "-t" => {
                         if option_value(&args, i).is_none() {
-                            eprintln!("ERR: --topic requires value (deform|curves|uv|remesh|scene)");
+                            eprintln!("ERR: --topic requires value (deform|curves|uv|remesh|scene|organic|anim)");
                             process::exit(2);
                         }
                         topic = Some(args[i + 1].clone());

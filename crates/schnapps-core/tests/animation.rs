@@ -355,3 +355,18 @@ fn check_names_the_parts_a_clip_drives_into_each_other() {
     assert!(text.contains("anim 'bump' 1 s: 1 pair(s) collide") && text.contains("Door<->Wall: 0.2000 m deep at 0.50 s, from 0.33 s (0.0000 at rest)"), "{text}");
     assert!(text.contains("anim 'near' 1 s: nothing collides"), "{text}");
 }
+
+#[test]
+fn importing_an_animated_file_says_that_the_clips_are_lost() {
+    let mut s = chest();
+    s.set_animation(open_clip()).unwrap();
+    let path = std::env::temp_dir().join(format!("schnapps-animated-{}.glb", std::process::id()));
+    std::fs::write(&path, s.export_scene_glb_bytes(true).unwrap()).unwrap();
+    let mut warnings = schnapps_core::import::GlbImportWarnings::default();
+    let mut back = Scene::new();
+    back.allow_fs_import = true;
+    back.import_glb_scene_with_warnings(path.to_str().unwrap(), None, false, &mut warnings).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(warnings.message().as_deref(), Some("GLB features not kept on import: animations"));
+    assert!(back.animations().is_empty());
+}

@@ -1,40 +1,64 @@
-# Animation: design and open gaps
+# Animation: rigid moving parts, plan and open gaps
 
-Status: planned, nothing below is implemented yet. Import and export drop skeletons, skin weights, morph targets and animations.
-
-## What already helps
-
-- Named parts stay separate glTF nodes; `parent("Body")` makes a child node.
-- `pivot(...)` puts the node origin on a hinge or a slide, and the node carries `translation` / `rotation`.
-- Scene GLB export builds `nodes`, `accessors` and `bufferViews` as JSON (`write_scene_glb_bytes_with_options`, `crates/schnapps-core/src/export.rs`), so an `animations` array is an addition, not a rewrite.
+Status: stage 1 (rigid parts) works, see below. Stage 2 (skinned bodies) is planned. Import still drops skeletons, skin weights, morph targets and animations.
 
 ## Stage 1: rigid moving parts
 
-Doors, lids, levers, valves, buttons, drawers. Proposed syntax:
+Doors, lids, levers, valves, buttons, drawers. A part turns about its `pivot()` or slides; everything under it (`parent("Lid")`) follows. Full example: [latch_box.schnapps](../examples/animated/latch_box.schnapps).
 
 ```
-anim("open", length=1.2, loop=false)
-  | turn("Lid", axis="x", keys=[(0, 0), (0.8, 105), (1.2, 100)], ease="out")
-  | slide("Latch", dir=(1,0,0), keys=[(0, 0), (0.2, 0.012)])
-  | mark("release", 0.2)
+Body = box(0.40, 0.26, 0.16, z0=0)
+Lid = box(0.40, 0.26, 0.03, z0=0.161) | pivot((0, 0.138, 0.166)) | parent("Body")
+Latch = box(0.045, 0.006, 0.055, at=(0, -0.136, 0.1575)) | pivot((0, -0.136, 0.181)) | parent("Lid")
+anim("open", length=1.5)
+  | turn("Latch", axis="-x", keys=[(0.1, 0), (0.3, 130)], ease="out")
+  | turn("Lid", axis="-x", keys=[(0.3, 0), (1.05, 112), (1.3, 105)], ease="in_out")
+  | mark("release", 0.1)
 ```
 
-- `turn`: degrees about the pivot of the part; `slide`: model units along a direction; both relative to the rest pose. Children follow their parent.
-- Keys become `LINEAR` samplers for `rotation` (unit quaternions) and `translation`. A turn is split so that no step reaches 180 degrees.
-- `ease` is baked at 30 keys per second: glTF has no named easing.
-- `mark` goes to the `extras` of the animation: glTF has no events.
+| Statement | Meaning |
+|---|---|
+| `anim("name", length=, loop=false)` | A clip. `length` defaults to the last key. |
+| `turn("Part", axis=, keys=[(s, deg), ...], ease=)` | Degrees about the part's pivot. |
+| `slide("Part", dir=, keys=[(s, dist), ...], ease=)` | Model units along a direction. |
+| `mark("name", s)` | A named moment: a sound, a contact, a state change. |
+
+- `axis` and `dir` are `x`, `-y`, `"z"` or a vector, in scene axes. Values are relative to the modelled pose and hold before the first and after the last key.
+- `ease` is `linear` (default), `in`, `out` or `in_out`, applied between neighbouring keys.
+- One clip may move many parts; a part may both turn and slide in it.
+
+### In the GLB
+
+- Export the scene (`--scene`): a single-part file has no animations.
+- One `LINEAR` channel per node and path. Easing is baked at 30 keys a second, because glTF has no named easing. A turn is split so that no step exceeds 120 degrees.
 - Y-up conversion and the model unit apply to keys exactly as to nodes.
+- glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`.
+- Godot 4 imports the clips but ignores these extras. Read them from the file's JSON (`GLTFState.json`). Its editor import loops a clip whose name ends in `-loop`.
 
-Work, in order:
+### Preview
 
-1. `Animation` data on the scene, kept by snapshots and part renames (`scene.rs`).
-2. The statements in the language, with errors for an unknown part, unsorted keys and a missing pivot (`pipeline.rs`).
-3. Samplers and channels in the GLB writer (`export.rs`); instanced parts (`EXT_mesh_gpu_instancing`) cannot be animated one by one and must be refused.
-4. `check`: does a moving part pass through its neighbours? Sample the clip and report time, parts and depth.
-5. `look --anim open --time 0.4`, and a sheet of several moments.
-6. Import: keep animations of `load_scene()`, or warn as today.
+```sh
+schnapps look --anim open --time 0.4 -o pose.png box.schnapps
+schnapps look --anim open --video open.mp4 box.schnapps
+schnapps look --anim open --video open.mp4 --view "left;34" --orbit 40 --fps 24 --size 384 box.schnapps
+schnapps look --anim open --frames frames/ box.schnapps
+```
 
-Tests: a hinge at 90 degrees lands where geometry says, child follows parent, Y-up equals Z-up after conversion, a clip crossing its frame is reported, the file passes the glTF validator.
+- `--time` draws one pose with every other `look` option, reference comparison included. Also in the MCP `look` tool (`anim`, `time`).
+- `--video` needs an installed `ffmpeg`. `--frames DIR` writes `frame_0001.png` and on without it.
+- The camera of each view is held for the whole clip. It fits all poses, so nothing leaves the picture and the scale never changes. `--orbit` turns it by that many degrees from the first to the last frame.
+- Frames: `length * fps`, plus one for the last pose unless the clip loops. The script is evaluated once; frames only move the parts.
+
+### Collisions
+
+`schnapps check` plays every clip and names the parts that get deeper into each other than they are modelled:
+
+```
+anim 'open' 1.5 s: 1 pair(s) collide, deepest first
+  Body<->Lid: 0.0126 m deep at 0.70 s, from 0.40 s (0.0000 at rest)
+```
+
+It samples 30 poses a second, at most 60 a clip, and ignores anything under 0.5 mm. Parts that move together, colliders and consumed operands are not compared.
 
 ## Stage 2: skinned hands and bodies
 
@@ -46,3 +70,12 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 
 | Date | Needed | Now | Workaround |
 |---|---|---|---|
+| 2026-12-22 | A thin part passing through another thin one between two sampled poses | `check` can miss it | Look at the video of that moment |
+| 2026-12-22 | Two turns of one part in one clip (a door that also spins) | Refused: one turn per part (several slides add up) | Put the second turn on a parent part |
+| 2026-12-22 | Moving a whole group | Only parts move | Animate one part and `parent()` the rest to it |
+| 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part; copies under a moving part follow it |
+| 2026-12-22 | A `collider()` that moves with its part | It is a sibling of the part, not a child | `parent("Lid_col-convcolonly", "Lid")` |
+| 2026-12-22 | Marks and loop inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json`; `-loop` in the clip name |
+| 2026-12-22 | Clips of a file read by `load_scene()` | Dropped with a warning, as before | Write the clip in the script |
+| 2026-12-22 | `refimage()` planes in a video | Hidden: they are placed by bounds that change with the pose | `--time` with `--ref` |
+| 2026-12-22 | Checking the file with the Khronos glTF validator | Not run: it was not installed | Played back from raw bytes in the tests; imported in Godot 4.8 |

@@ -27,7 +27,7 @@ Connect `schnapps-mcp` (native binary) or `npx -y -p schnapps-3d schnapps-mcp` (
 ```
 Exposed tools (4 tools, 900 `o200k` tokens total, Native = WASM parity; optional `--log <path>` JSONL session journal):
 - `eval` — Run transactional `Schnapps-Pipe` code (`strict: true` auto-rolls back any non-manifold result) and return a delta-first spatial diff (`WT`, `NM`, `g`, `vol`, `bbox`, `size`, tags; collapses unchanged healthy parts on >2-part edits and reports `sync:` staleness when prior renders/exports are outdated). Pass `out: ["preview.png", "scene.glb"]` (plus `scene`, `size`, `view`) to build, render, and export in **1 turn**.
-- `inspect` — Read scene invariants without mutating state, drill into one part (`part: "name"`), run deterministic craftsmanship lint + pairwise contact graph (`lint: true`), or load domain specs (`topic: "deform"|"curves"|"uv"|"remesh"|"scene"`).
+- `inspect` — Read scene invariants without mutating state, drill into one part (`part: "name"`), run deterministic craftsmanship lint + pairwise contact graph (`lint: true`), or load domain specs (`topic: "deform"|"curves"|"uv"|"remesh"|"scene"|"anim"`).
 - `tx` — Instant copy-on-write state control: `checkpoint`, `rollback`, `undo`, `reset`.
 - `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (~2.8 ms studio render), or `.blend` (via local Blender bridge); supports `paths: [...]` batching, `scene: true` multi-part export/render, and `view: "quad|front|back|right|left|top|iso"`. PNG/`look` options: `hide: ["Lid"]` leaves parts out (inverse of `part`), `cols: 2` tiles per row; `look` contact sheets (`view: "sheet"`) use 320 px tiles (`tile:` to change).
 - `check` — One text report per iteration instead of eval → export → inspect → look: eval warnings, export re-check (non-watertight GLB nodes only), tris per part vs `budget` (`"Head=3000,Grip+GripStrap=2500"`) and `target_tris` (`"13000-15000"`) with a hint where to add detail, lint counts + 5 worst, bbox, and IoU per `view` vs `ref`/`ref_crop` with the 3x3 region that misses most (`iou left 0.836 — missing top-right (+Y +Z) 2.5%`). No image unless `render: "x.png"`. `hide: ["Ref","Guide"]` leaves parts out of the IoU and image (still counted in tris/lint/export). CLI: `schnapps check m.schnapps -o m.glb --budget-file b.txt --target-tris 13000-15000 --ref sheet.png --ref-crop "x,y,w,h;..." --view "left;back" --hide A,B`.
@@ -36,7 +36,7 @@ Exposed tools (4 tools, 900 `o200k` tokens total, Native = WASM parity; optional
 Use either the compiled native binary (`schnapps`) or the cross-platform npm CLI (`npx -y schnapps-3d`):
 ```bash
 schnapps spec                                       # Print ~485-token core language reference
-schnapps spec --topic deform                        # Load advanced topic: deform | curves | uv | remesh | scene
+schnapps spec --topic deform                        # Load advanced topic: deform | curves | uv | remesh | scene | anim
 schnapps spec --gbnf                                # Print GBNF grammar for constrained decoding
 schnapps lint --json script.schnapps                   # Deterministic Layer A lint + contact graph
 
@@ -133,6 +133,7 @@ Minimize round-trips and output tokens by treating `Schnapps-Pipe` as a parametr
   - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=, up=(x,y,z), frame="rmf"|"up", roll=deg)`
   - `uv` covers `smooth(angle=35)`, `flat()`, `unwrap()`, `tangents()`, `vcolor(color=(0.2,0.5,0.8))` (GLB `COLOR_0`), `decimate(ratio=)` and the bakes `bake_ao`, `bake_wear`, `bake_ao_tex(size=)` and `bake_normal(from="High", to="Low", size=1024, cage=0.01)` (normal map of a detailed part onto a medium-poly one, glTF `normalTexture`; the high part is bake-only).
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`
+  - `anim`: moving rigid parts in the scene GLB: `anim("open", length=1.2) | turn("Lid", axis="x", keys=[(0,0),(0.8,105)], ease="out") | slide("Latch", dir="y", keys=[(0,0),(0.2,0.012)]) | mark("release", 0.2)`. See the pose with `look` (`anim`, `time`), film it with `schnapps look --anim open --video open.mp4 [--orbit 40]`; `check` reports parts that collide on the way. Gaps go into `docs/ANIMATION.md`.
   - `scene` covers parent nodes (`part | group("roof/panels")`), `pivot("base")` and copies sharing one mesh (`inst(_tile, at=[(0,0,0),(2,0,0)], group="roof/panels")`). Export all copies with `--scene` / `scene: true` across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`
 
 ---

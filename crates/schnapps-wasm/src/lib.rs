@@ -146,7 +146,7 @@ pub extern "C" fn schnapps_spec(dialect: u32, gbnf: u32) -> u32 {
     STATE.with(|st| st.borrow_mut().set_ok_str(text))
 }
 
-/// Return progressive on-demand domain spec for `topic` (`deform|curves|uv|remesh|scene`).
+/// Return progressive on-demand domain spec for `topic` (`deform|curves|uv|remesh|scene|anim`).
 ///
 /// # Safety
 ///

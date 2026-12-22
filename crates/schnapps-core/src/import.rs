@@ -665,7 +665,7 @@ fn rigid_frame(m: [[f64; 4]; 4], yup: bool) -> Option<crate::instancing::Trs> {
     Some(frame)
 }
 
-/// Distinct texture losses from the primitives actually loaded, in encounter order.
+/// Distinct losses (textures of the loaded primitives, animations), in encounter order.
 #[derive(Default)]
 pub struct GlbImportWarnings(Vec<&'static str>);
 
@@ -745,6 +745,9 @@ pub(crate) fn read_glb_geometry(
     let json_bytes = json_slice.ok_or("GLB missing JSON chunk")?;
     let bin = bin_slice.ok_or("GLB missing BIN chunk")?;
     let gltf: Value = serde_json::from_slice(json_bytes).map_err(|e| format!("GLB JSON parse: {e}"))?;
+    if gltf["animations"].as_array().is_some_and(|a| !a.is_empty()) {
+        warnings.record("animations");
+    }
     // Optional compression can coexist with uncompressed fallback data.
     if let Some(required) = gltf.get("extensionsRequired").and_then(Value::as_array) {
         for name in required.iter().filter_map(Value::as_str) {

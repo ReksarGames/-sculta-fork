@@ -17,6 +17,7 @@ A model is a short text script. An agent writes it, `schnapps check` answers wit
 | Modelling | weighted `bevel([(edges, w)])`, `nudge` (soft vertex move with falloff), `join` (glue without a boolean, fuses touching shells), `conform` (shrinkwrap), `lattice` without inflation, oriented `sweep(up=, frame="rmf"\|"up", roll=)`, `tube(smooth=)`, `arc_tube`, `arc()`, `extrude2d(plane=)`, `rot/scale about=` |
 | Organic | `blob()` SDF growth, `noise()` |
 | Selection | box / `facing` / `"mat:NAME"` face and edge selectors with list intersection |
+| Animation | `anim("open") \| turn(...) \| slide(...) \| mark(...)`: rigid parts move in the exported GLB; `look --anim open --video open.mp4` films a clip; `check` names parts that collide on the way. [Details](docs/ANIMATION.md) |
 | Game export | `collider()` → Godot `-colonly` / `-convcolonly` nodes, mesh `parent()`, pivots kept on `load(parts=true)`, `rename()` |
 | Language | `axes("y_up")`, slices `xs[a:b:c]`, nested comprehensions, postfix indexing, conditional and boolean expressions, `deg`, bare `x/y/z` axis literals, script-relative paths |
 | Lint & budget | floating shells and overlaps located (`SEATED` for shallow ones), `--budget` triangle table, `--seat-tolerance` |
@@ -43,7 +44,7 @@ Scripts with the original `.sculta` extension still open. Language and formats: 
 
 ## Next
 
-Animation of moving parts, exported with the model: [design and open gaps](docs/ANIMATION.md).
+Skinned hands and bodies: [plan and open gaps](docs/ANIMATION.md).
 
 ## Credits
 

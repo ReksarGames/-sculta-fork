@@ -61,6 +61,7 @@ The default `quad` shows front, right, top and isometric views. When a projected
   parameter: `ortho_height` in scene units or `fov_y_degrees` between 0 and 180.
   Each image dimension accepts 1 through 2048 pixels. The near plane is 0.0001 times
   the eye-to-target distance. These frames can be stored in a list for a camera path.
+- Clips of `anim()` (native only): `schnapps look --anim open --time 0.4 -o pose.png scene.schnapps`; `schnapps look --anim open [--video open.mp4] [--frames DIR] [--fps 30] [--orbit 40] scene.schnapps`. `--video` needs `ffmpeg`. See [Animation](../ANIMATION.md#preview).
 - WASM: `schnapps render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 
 ### `draw`
@@ -70,7 +71,7 @@ The default `quad` shows front, right, top and isometric views. When a projected
 
 ### `spec`
 
-- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene>] [--gbnf]` (also accepts topic as a positional argument, e.g. `schnapps spec deform`).
+- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene|anim>] [--gbnf]` (also accepts topic as a positional argument, e.g. `schnapps spec deform`).
 
 ## Exit codes
 
