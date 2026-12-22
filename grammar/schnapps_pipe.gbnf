@@ -9,7 +9,7 @@ param      ::= ident (ws "=" ws expr)?
 expr       ::= add-expr (ws-nl "|" ws pipe-call)*
 pipe-call  ::= pipe-op "(" ws-nl arg-list? ws-nl ")"
 
-add-expr   ::= mul-expr (ws ("+" | "-") ws mul-expr)*
+add-expr   ::= mul-expr (ws-nl ("+" | "-") ws mul-expr)*
 mul-expr   ::= unary-expr (ws ("*" | "//" | "/" | "%") ws unary-expr)*
 unary-expr ::= ("+" | "-") ws unary-expr | atom ("[" ws-nl subscript ws-nl "]")*
 subscript  ::= expr | expr? ws ":" ws expr? (ws ":" ws expr?)?

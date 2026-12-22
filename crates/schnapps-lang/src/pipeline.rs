@@ -106,7 +106,7 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
             i += 1;
             if depth == 0 {
                 // Consume the entire contiguous run of whitespace/newlines/comments in O(N) total
-                // time; if the next real character is '|', suppress the newline (multi-line pipe).
+                // time; a line that starts with '|', '+' or '-' continues the expression above it.
                 while i < chars.len() {
                     if chars[i] == '\n' {
                         line += 1;
@@ -121,7 +121,7 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                         break;
                     }
                 }
-                if i < chars.len() && chars[i] == '|' {
+                if i < chars.len() && matches!(chars[i], '|' | '+' | '-') {
                     continue;
                 }
                 out.push((Tok::Newline, line));
