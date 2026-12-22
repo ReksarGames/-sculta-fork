@@ -17,8 +17,13 @@ const CHECK_TURN: f64 = 10.0;
 const MAX_KEYS: usize = 100_000;
 /// Seconds by which a computed time may miss the end of its clip: `40 * 0.035` is more than `1.4`.
 pub(crate) const TIME_SLACK: f64 = 1e-6;
-/// Name ending of a clip that Godot's importer loops (it ignores `extras`) and drops.
+/// Name ending of a looping clip in the file: Godot's importer reads a loop only from it, and drops it.
 pub const LOOP_SUFFIX: &str = "-loop";
+
+/// A clip name without the ending of a loop: `spin` and `spin-loop` are one clip.
+pub(crate) fn base_name(name: &str) -> &str {
+    name.strip_suffix(LOOP_SUFFIX).unwrap_or(name)
+}
 
 /// What a track does to its part or group, relative to the rest pose. Directions are unit vectors in scene axes.
 #[derive(Debug, Clone, PartialEq)]
@@ -274,11 +279,7 @@ impl Animation {
         });
         let marks = self.marks.iter().map(|(name, t)| format!("mark {name} {t} s"));
         let all: Vec<String> = moves.chain(marks).collect();
-        let looped = match self.looped {
-            true if self.name.ends_with(LOOP_SUFFIX) => ", loop".to_string(),
-            true => format!(", loop (for Godot name it '{}{LOOP_SUFFIX}')", self.name),
-            false => String::new(),
-        };
+        let looped = if self.looped { ", loop" } else { "" };
         format!("anim '{}' {} s{looped}: {}", self.name, self.length(), all.join(", "))
     }
 
@@ -486,8 +487,9 @@ pub(crate) fn write_gltf(
             }
         }
         let marks: Vec<Value> = clip.marks.iter().map(|(name, t)| json!({"name": name, "time": t})).collect();
+        let name = if clip.looped { format!("{}{LOOP_SUFFIX}", base_name(&clip.name)) } else { clip.name.clone() };
         list.push(json!({
-            "name": clip.name,
+            "name": name,
             "channels": channels,
             "samplers": samplers,
             "extras": {"schnapps": {"length": length, "loop": clip.looped, "marks": marks}}

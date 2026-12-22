@@ -463,7 +463,7 @@ fn clip_header_holds_length_marks_and_loop() {
     s.set_animation(Animation { name: "spin".into(), looped: true, tracks: vec![turn("Lid", Vec3::Z, &[(0.0, 0.0), (2.0, 720.0)], Ease::Linear)], ..Default::default() }).unwrap();
     let glb = Glb::read(&s.export_scene_glb_bytes(true).unwrap());
     let clips = glb.json["animations"].as_array().unwrap();
-    assert_eq!(clips.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "spin"]);
+    assert_eq!(clips.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "spin-loop"]);
     let meta = &clips[0]["extras"]["schnapps"];
     assert_eq!((meta["length"].as_f64(), meta["loop"].as_bool()), (Some(1.5), Some(false)));
     assert_eq!(meta["marks"], serde_json::json!([{"name": "release", "time": 0.2}]));

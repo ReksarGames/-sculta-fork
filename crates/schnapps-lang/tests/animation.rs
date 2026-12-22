@@ -137,16 +137,23 @@ fn check_sees_fast_thin_and_modelled_in_collisions() {
 }
 
 #[test]
-fn a_clip_named_loop_loops_and_no_clip_is_renamed() {
-    let (s, text) = run(r#"
+fn a_looping_clip_has_the_name_that_godot_loops() {
+    let (mut s, text) = run(r#"
 anim("fan-loop") | turn("Lid", z, [(0,0),(1,360)])
 anim("spin", loop=true) | turn("Lid", z, [(0,0),(1,360)])
+anim("spin", loop=true) | turn("Lid", z, [(0,0),(2,360)])
 "#).unwrap();
     assert_eq!(s.animations().iter().map(|c| (c.name.as_str(), c.looped)).collect::<Vec<_>>(), [("fan-loop", true), ("spin", true)]);
-    assert!(text.contains("anim 'fan-loop' 1 s, loop: ") && text.contains("anim 'spin' 1 s, loop (for Godot name it 'spin-loop'): "), "{text}");
+    assert!(text.contains("anim 'fan-loop' 1 s, loop: ") && text.contains("anim 'spin' 2 s, loop: "), "{text}");
     let glb = s.export_scene_glb_bytes(true).unwrap();
     let json = String::from_utf8_lossy(&glb);
-    assert!(json.contains(r#""name":"fan-loop""#) && json.contains(r#""name":"spin""#));
+    assert!(json.contains(r#""name":"fan-loop""#) && json.contains(r#""name":"spin-loop""#) && !json.contains(r#""name":"spin""#));
+    // Both spellings are the clip.
+    for name in ["fan", "fan-loop", "spin", "spin-loop"] {
+        s.posed(name, 0.5).unwrap();
+    }
+    let err = eval_script(&mut s, Dialect::Pipe, r#"anim("fan") | slide("Lid", z, [(0,0),(1,1)])"#).unwrap_err();
+    assert!(err.contains("clips 'fan-loop' and 'fan' are one name in Godot"), "{err}");
 }
 
 #[test]

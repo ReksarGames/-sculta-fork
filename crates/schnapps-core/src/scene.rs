@@ -1,7 +1,7 @@
 //! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
-use crate::anim::{Animation, ClipHit, ClipHits, Motion, Track};
+use crate::anim::{base_name, Animation, ClipHit, ClipHits, Motion, Track};
 use crate::import::GlbImportWarnings;
 use crate::boolean::{
     boolean_op_certified, tool_nudge_warning, with_tool_nudge_report, BoolOp, OverlapCheck, ToolNudge,
@@ -1745,7 +1745,7 @@ impl Scene {
         let mut removed = removed_part || removed_inst || removed_occ;
         if !removed {
             let clips = self.animations.len();
-            self.animations.retain(|a| a.name != name);
+            self.animations.retain(|a| base_name(&a.name) != base_name(name));
             removed = self.animations.len() < clips;
         }
         if removed {
@@ -1819,6 +1819,9 @@ impl Scene {
     /// Add a clip, or replace the one with its name.
     pub fn set_animation(&mut self, clip: Animation) -> Result<(), SceneError> {
         self.check_animation(&clip)?;
+        if let Some(twin) = self.animation(&clip.name).ok().filter(|a| a.name != clip.name) {
+            return Err(SceneError::OpFailed(format!("clips '{}' and '{}' are one name in Godot, which drops the ending -loop; rename one", twin.name, clip.name)));
+        }
         match self.animations.iter_mut().find(|a| a.name == clip.name) {
             Some(old) => *old = clip,
             None => self.animations.push(clip),
@@ -1832,7 +1835,7 @@ impl Scene {
     }
 
     pub fn animation(&self, name: &str) -> Result<&Animation, SceneError> {
-        self.animations.iter().find(|a| a.name == name).ok_or_else(|| {
+        self.animations.iter().find(|a| base_name(&a.name) == base_name(name)).ok_or_else(|| {
             let known: Vec<&str> = self.animations.iter().map(|a| a.name.as_str()).collect();
             SceneError::OpFailed(format!("unknown animation '{name}' (animations: {})", if known.is_empty() { "none".into() } else { known.join(", ") }))
         })

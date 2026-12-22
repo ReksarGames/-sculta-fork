@@ -3082,7 +3082,7 @@ impl<'a> Parser<'a> {
                 let suffixed = name.ends_with(schnapps_core::anim::LOOP_SUFFIX);
                 let looped = kw.get("loop").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(suffixed);
                 if suffixed && !looped {
-                    return Err(format!("{ctx}: Godot loops every clip named ...-loop; rename '{name}' or drop loop=false"));
+                    return Err(format!("{ctx}: a clip named ...-loop loops; rename '{name}' or drop loop=false"));
                 }
                 let clip = schnapps_core::Animation {
                     name,

@@ -18,7 +18,7 @@ anim("open", length=1.5)
 
 | Statement | Meaning |
 |---|---|
-| `anim("name", length=, loop=false)` | A clip. `length` defaults to the last key. A name ending in `-loop` means `loop=true`. |
+| `anim("name", length=, loop=false)` | A clip. `length` defaults to the last key. |
 | `turn("Part", axis=, keys=[(s, deg), ...], ease=)` | Degrees about the pivot of the part or group. |
 | `slide("Part", dir=, keys=[(s, dist), ...], ease=)` | Model units along a direction. |
 | `follow("Part", "Leader", ratio, axis=, dir=)` | Repeats the turns and slides of another part, times `ratio`. |
@@ -82,7 +82,7 @@ anim("open")
 - Y-up conversion and the model unit apply to keys exactly as to nodes.
 - glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`.
 - Godot 4 imports the clips but ignores these extras. Read them from the file's JSON (`GLTFState.json`).
-- For a loop in Godot, name the clip `anim("fan-loop")`. Its importer reads a loop only from the end of the name and drops that ending: the clip is `fan` there. The file keeps the name you wrote, so `anim("fan", loop=true)` stays `fan` and loops only in players that read `extras`; `eval` reminds you of it.
+- A looping clip `spin` is `spin-loop` in the file: Godot's importer reads a loop only from that ending and drops it, so the clip is `spin` there too. `anim("spin-loop")` is the same clip, and a script cannot have both.
 
 ### Preview
 
