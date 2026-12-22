@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 const EASE_RATE: f64 = 30.0;
 /// Largest turn between two keys, in degrees: a linear glTF rotation takes the shorter arc.
 const MAX_TURN_STEP: f64 = 120.0;
+/// Largest step, in degrees, while several turns of one part run at once: between two keys a player
+/// turns about one axis, which only comes close to turns about two.
+const BLEND_STEP: f64 = 5.0;
 const MAX_KEYS: usize = 100_000;
 
 /// What a track does to its part, relative to the rest pose. Directions are unit vectors in scene axes.
@@ -116,6 +119,10 @@ impl Track {
         }
     }
 
+    fn turns(&self) -> bool {
+        matches!(self.motion, Motion::Turn(_))
+    }
+
     fn end(&self) -> f64 {
         self.keys[self.keys.len() - 1].0
     }
@@ -145,15 +152,38 @@ impl Animation {
         for track in self.tracks.iter().filter(|k| k.part == part) {
             let v = track.value(t);
             match track.motion {
+                // Later turns carry the earlier ones: every axis is a fixed scene axis.
                 Motion::Turn(a) => {
                     let (s, c) = (v.to_radians() * 0.5).sin_cos();
-                    rotation = [a.x * s, a.y * s, a.z * s, c];
+                    rotation = quat_mul([a.x * s, a.y * s, a.z * s, c], rotation);
                 }
                 Motion::Slide(d) => slide = slide + d * v,
             }
         }
         let shift = pivot + slide - pivot.mul_mat3(&quat_to_mat3(rotation));
         Trs { rotation, ..Trs::from_translation(shift) }
+    }
+
+    /// Times of the rotation keys of `part`: the keys of its turns, and more where they run at once.
+    fn turn_times(&self, part: &str) -> Result<Vec<f64>, String> {
+        let turns: Vec<&Track> = self.tracks.iter().filter(|t| t.part == part && t.turns()).collect();
+        let mut keys: Vec<f64> = turns.iter().flat_map(|t| t.keys.iter().map(|k| k.0)).collect();
+        keys.sort_by(f64::total_cmp);
+        keys.dedup_by_key(|t| *t as f32);
+        let mut times = vec![keys[0]];
+        for w in keys.windows(2) {
+            let moves: Vec<f64> = turns.iter().map(|t| (t.value(w[1]) - t.value(w[0])).abs()).filter(|d| *d > 0.0).collect();
+            let steps = if moves.len() > 1 { (moves.iter().sum::<f64>() / BLEND_STEP).ceil() } else { 1.0 };
+            if times.len() as f64 + steps > MAX_KEYS as f64 {
+                return Err(format!("the turns of '{part}' need more than {MAX_KEYS} keys (too many degrees at once)"));
+            }
+            times.extend((1..steps as usize).map(|s| w[0] + (w[1] - w[0]) * s as f64 / steps));
+            times.push(w[1]);
+        }
+        match times.windows(2).find(|w| w[1] as f32 <= w[0] as f32) {
+            Some(w) => Err(format!("the turns of '{part}' near {} s are too fast", w[0])),
+            None => Ok(times),
+        }
     }
 
     /// One line for the eval report.
@@ -179,13 +209,12 @@ impl Animation {
         if !(length.is_finite() && length > 0.0) {
             return Err(format!("length must be above 0 s, got {length}"));
         }
-        for (i, t) in self.tracks.iter().enumerate() {
+        for t in &self.tracks {
             if t.end() > length {
                 return Err(format!("'{}' has a key at {} s, after the end of the clip ({length} s)", t.part, t.end()));
             }
-            let turns = |t: &Track| matches!(t.motion, Motion::Turn(_));
-            if turns(t) && self.tracks[..i].iter().any(|p| turns(p) && p.part == t.part) {
-                return Err(format!("'{}' has two turns; put all its keys in one", t.part));
+            if t.turns() {
+                self.turn_times(&t.part)?;
             }
         }
         match self.marks.iter().find(|(_, t)| !(0.0..=length).contains(t)) {
@@ -193,6 +222,13 @@ impl Animation {
             None => Ok(()),
         }
     }
+}
+
+/// The turn `b`, then the turn `a`.
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let (u, v) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
+    let w = v * a[3] + u * b[3] + u.cross(v);
+    [w.x, w.y, w.z, a[3] * b[3] - u.dot(v)]
 }
 
 /// Two parts that a clip pushes deeper into each other than they are modelled.
@@ -265,35 +301,36 @@ pub(crate) fn write_gltf(
             }
         };
         for (i, track) in clip.tracks.iter().enumerate() {
-            let node = node_of(&track.part).map_err(|e| format!("animation '{}': {e}", clip.name))?;
+            // Turns of one part share a channel, and so do its slides: written at the first of them.
+            let same = |t: &&Track| t.part == track.part && t.turns() == track.turns();
+            if clip.tracks[..i].iter().any(|t| same(&t)) {
+                continue;
+            }
+            let fail = |e: String| format!("animation '{}': {e}", clip.name);
+            let node = node_of(&track.part).map_err(fail)?;
             let rest = |key: &str, i: usize, d: f64| nodes[node][key][i].as_f64().unwrap_or(d);
             let q = [0, 1, 2, 3].map(|i| rest("rotation", i, if i == 3 { 1.0 } else { 0.0 }));
             match track.motion {
-                Motion::Turn(axis) => {
-                    let mut times: Vec<f64> = track.keys.iter().map(|k| k.0).collect();
+                Motion::Turn(_) => {
+                    let mut times = clip.turn_times(&track.part).map_err(fail)?;
                     hold(&mut times);
-                    let (a, u) = (axes(axis), Vec3::new(q[0], q[1], q[2]));
                     let data: Vec<f32> = times
                         .iter()
                         .flat_map(|&t| {
-                            let (s, c) = (track.value(t).to_radians() * 0.5).sin_cos();
-                            let v = a * (s * q[3]) + u * c + u.cross(a) * s;
-                            [v.x, v.y, v.z, q[3] * c - u.dot(a) * s].map(|x| x as f32)
+                            let [x, y, z, w] = clip.motion(&track.part, Vec3::ZERO, t).rotation;
+                            let v = axes(Vec3::new(x, y, z));
+                            quat_mul(q, [v.x, v.y, v.z, w]).map(|x| x as f32)
                         })
                         .collect();
                     add(node, "rotation", &times, &data);
                 }
-                // Several slides of one part add up in one channel, written at the first of them.
                 Motion::Slide(_) => {
-                    let slides: Vec<(&Track, Vec3)> = clip.tracks.iter().filter(|t| t.part == track.part)
-                        .filter_map(|t| match t.motion {
-                            Motion::Slide(d) => Some((t, axes(d).mul_mat3(&quat_to_mat3(q)) * unit)),
-                            Motion::Turn(_) => None,
+                    let slides: Vec<(&Track, Vec3)> = clip.tracks.iter().filter(same)
+                        .map(|t| {
+                            let (Motion::Turn(d) | Motion::Slide(d)) = t.motion;
+                            (t, axes(d).mul_mat3(&quat_to_mat3(q)) * unit)
                         })
                         .collect();
-                    if clip.tracks[..i].iter().any(|t| std::ptr::eq(t, slides[0].0)) {
-                        continue;
-                    }
                     let mut times: Vec<f64> = slides.iter().flat_map(|(t, _)| t.keys.iter().map(|k| k.0)).collect();
                     hold(&mut times);
                     let home = Vec3::new(rest("translation", 0, 0.0), rest("translation", 1, 0.0), rest("translation", 2, 0.0));

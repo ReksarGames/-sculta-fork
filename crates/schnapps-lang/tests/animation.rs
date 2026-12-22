@@ -50,6 +50,17 @@ rename("Latch", "Hook")
 }
 
 #[test]
+fn turns_compose_like_rot_on_a_mesh() {
+    let (s, text) = run(r#"
+Want = Lid | rot(30, 0, 0, about=(0, 0.15, 0.2)) | rot(0, 0, 90, about=(0, 0.15, 0.2))
+anim("a") | turn("Lid", x, [(0,0),(1,30)]) | turn("Lid", z, [(0,0),(1,90)])
+"#).unwrap();
+    assert!(text.contains("anim 'a' 1 s: turn Lid, turn Lid"), "{text}");
+    let (got, want) = (s.posed("a", 1.0).unwrap().get_part("Lid").unwrap().aabb(), s.get_part("Want").unwrap().aabb());
+    assert!((got.min - want.min).len() < 1e-9 && (got.max - want.max).len() < 1e-9, "{got:?} != {want:?}");
+}
+
+#[test]
 fn colliders_follow_their_part_in_any_statement_order() {
     let col = "Lid_col-convcolonly";
     for (script, want) in [

@@ -26,11 +26,18 @@ anim("open", length=1.5)
 - `axis` and `dir` are `x`, `-y`, `"z"` or a vector, in scene axes. Values are relative to the modelled pose and hold before the first and after the last key.
 - `ease` is `linear` (default), `in`, `out` or `in_out`, applied between neighbouring keys.
 - One clip may move many parts; a part may both turn and slide in it.
+- Several slides of one part add up. Several turns apply in statement order, each about a fixed scene axis through the pivot, as `| rot() | rot()` does to a mesh. So write the part's own spin first and the swing that carries it after. Turns about one axis add up, also where their keys overlap.
+
+```
+anim("throw")
+  | turn("Knob", axis=x, keys=[(0, 0), (1, 720)])
+  | turn("Knob", axis=z, keys=[(0.2, 0), (0.8, 90)], ease="in_out")
+```
 
 ### In the GLB
 
 - Export the scene (`--scene`): a single-part file has no animations.
-- One `LINEAR` channel per node and path. Easing is baked at 30 keys a second, because glTF has no named easing. A turn is split so that no step exceeds 120 degrees.
+- One `LINEAR` channel per node and path. Easing is baked at 30 keys a second, because glTF has no named easing. A turn is split so that no step exceeds 120 degrees. Turns of one part that run at once are blended into one channel every 5 degrees, within 0.02 degrees of the exact pose.
 - The `collider()` of a part that a clip moves is written as a child of that part, so it follows. At rest it stays in place. In a scene without clips it is a sibling, as before. Your own `parent("Lid_col-convcolonly", "Body")` wins, and so does a `turn()` or `slide()` of the collider itself. `group()` does not detach it.
 - Y-up conversion and the model unit apply to keys exactly as to nodes.
 - glTF has no events and no loop flag: `animations[i].extras.schnapps` holds `length`, `loop` and `marks`.
@@ -72,7 +79,6 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 | Date | Needed | Now | Workaround |
 |---|---|---|---|
 | 2026-12-22 | A thin part passing through another thin one between two sampled poses | `check` can miss it | Look at the video of that moment |
-| 2026-12-22 | Two turns of one part in one clip (a door that also spins) | Refused: one turn per part (several slides add up) | Put the second turn on a parent part |
 | 2026-12-22 | Moving a whole group | Only parts move | Animate one part and `parent()` the rest to it |
 | 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part; copies under a moving part follow it |
 | 2026-12-22 | Marks and loop inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json`; `-loop` in the clip name |

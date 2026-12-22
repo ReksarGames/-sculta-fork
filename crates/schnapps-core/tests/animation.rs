@@ -217,6 +217,37 @@ fn a_collider_is_written_under_the_part_that_a_clip_moves() {
 }
 
 #[test]
+fn turns_of_one_part_apply_in_statement_order() {
+    // The spin about X runs through the swing about Z; the second spin adds to the first.
+    let spin = [(0.0, 0.0), (1.0, 400.0)];
+    let swing = [(0.5, 0.0), (1.5, 200.0)];
+    let more = [(0.25, 0.0), (0.75, 300.0), (2.0, 300.0)];
+    let at = |keys: &[(f64, f64)], t: f64| turn("Lid", Vec3::X, keys, Ease::Linear).value(t).to_radians();
+    let clip = Animation {
+        name: "a".into(),
+        tracks: vec![turn("Lid", Vec3::X, &spin, Ease::Linear), turn("Lid", Vec3::X, &more, Ease::Linear), turn("Lid", Vec3::Z, &swing, Ease::Linear)],
+        ..Default::default()
+    };
+    let mut s = chest();
+    s.set_animation(clip).unwrap();
+    let glb = Glb::read(&s.export_scene_glb_bytes(false).unwrap());
+    assert_eq!(glb.json["animations"][0]["channels"].as_array().unwrap().len(), 1, "glTF allows one rotation channel per node");
+    for i in 0..=80 {
+        let t = i as f64 / 40.0;
+        let posed = s.posed("a", t).unwrap();
+        for part in ["Lid", "Knob"] {
+            let mut want = Aabb::empty();
+            for &v in &s.get_part(part).unwrap().verts {
+                want.include((v - HINGE).rotate_x(at(&spin, t) + at(&more, t)).rotate_z(at(&swing, t)) + HINGE);
+            }
+            assert!(close(posed.get_part(part).unwrap().aabb(), want), "posed {part} at {t} s");
+            let got = glb.bounds(part, 0, t);
+            assert!((got.min - want.min).len() < 1e-3 && (got.max - want.max).len() < 1e-3, "{part} at {t} s: {got:?} != {want:?}");
+        }
+    }
+}
+
+#[test]
 fn clip_header_holds_length_marks_and_loop() {
     let mut s = chest();
     s.set_animation(open_clip()).unwrap();
@@ -277,8 +308,10 @@ fn unusable_clips_are_refused() {
     clip.marks.push(("late".into(), -0.1));
     assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("mark 'late'"));
     clip.marks.clear();
-    clip.tracks.push(turn("Lid", Vec3::Y, &[(0.0, 1.0)], Ease::Linear));
-    assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("two turns"));
+    for _ in 0..2 {
+        clip.tracks.push(turn("Lid", Vec3::Y, &[(0.0, 0.0), (1.0, 1e6)], Ease::Linear));
+    }
+    assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("the turns of 'Lid' need more than 100000 keys"));
     clip.tracks.clear();
     assert!(s.set_animation(clip).unwrap_err().to_string().contains("nothing moves"));
     assert!(s.animations().is_empty());
