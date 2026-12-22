@@ -219,7 +219,7 @@ fn a_3_by_4_grid_from_one_comprehension() {
 
 #[test]
 fn new_function_names_stay_usable_as_variables_and_parts_like_sqrt() {
-    for name in ["sqrt", "floor", "ceil", "round", "min", "max", "clamp", "pow"] {
+    for name in ["sqrt", "floor", "ceil", "round", "min", "max", "clamp", "pow", "exp"] {
         // A macro cannot take a built-in name, as on main for sqrt...
         assert_eq!(
             err(&format!("def {name}(x) = x")),
@@ -231,6 +231,9 @@ fn new_function_names_stay_usable_as_variables_and_parts_like_sqrt() {
         assert!(s.get_part(name).is_ok(), "{name}");
     }
     assert_num_in("sqrt = 16\nv = sqrt(sqrt)", 4.0);
+    assert_num_in("v = exp(0)", 1.0);
+    assert!(err("v = exp(1000)").starts_with("line 1: exp()"));
+    assert_eq!(err("a = 1\nv = 2 ** 3"), "line 2: no operator '**', write pow(base, exponent)");
     assert_num_in("floor = 2.5\nv = floor(floor)", 2.0);
     assert_num_in("min = 3\nv = min(min, 1)", 1.0);
 }

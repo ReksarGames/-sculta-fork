@@ -19,6 +19,7 @@ pub struct CheckArgs {
 }
 
 pub fn parse(args: &[String]) -> Result<CheckArgs, String> {
+    let args = crate::look::split_values(args);
     let (mut look, mut file, mut render) = (LookOptions::default(), None, None);
     let mut opts = CheckOptions::default();
     let mut strict = true;
@@ -92,6 +93,8 @@ mod tests {
         assert_eq!(a.opts.out, Some(PathBuf::from("m.glb")));
         assert!(!a.opts.render && a.render.is_none());
         assert_eq!(parse(&s(&["m.schnapps", "--hide", "A, B"])).unwrap().opts.hide, ["A", "B"]);
+        let eq = parse(&s(&["m.schnapps", "--ref=r.png", "--view=-20,8", "--budget=A=20"])).unwrap().opts;
+        assert_eq!((eq.look.unwrap().views, eq.budget.len()), (vec!["-20,8".to_string()], 1));
         assert!(parse(&s(&["m.schnapps", "--ref-crop", "1,2,3,4"])).unwrap_err().contains("needs --ref"));
         assert!(parse(&s(&["m.schnapps", "--critique"])).unwrap_err().contains("unknown option"));
         assert!(parse(&s(&["--target-tris", "x", "m.schnapps"])).is_err());

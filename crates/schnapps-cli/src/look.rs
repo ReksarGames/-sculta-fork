@@ -35,8 +35,18 @@ pub struct Movie {
     pub orbit: f64,
 }
 
+/// `--view=-20,8` becomes `--view -20,8`.
+pub fn split_values(args: &[String]) -> Vec<String> {
+    let split = |a: &String| match a.split_once('=') {
+        Some((k, v)) if k.starts_with("--") => vec![k.to_string(), v.to_string()],
+        _ => vec![a.clone()],
+    };
+    args.iter().flat_map(split).collect()
+}
+
 /// `--ref-crop V` sets option `ref_crop`; `--save-calib` and `--no-fill-holes` take no value.
 pub fn parse(args: &[String]) -> Result<LookArgs, String> {
+    let args = split_values(args);
     let mut opts = LookOptions::default();
     let (mut file, mut out) = (None, None);
     let (mut video, mut frames, mut fps, mut orbit) = (None, None, None, None);

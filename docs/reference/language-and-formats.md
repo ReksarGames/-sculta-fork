@@ -15,7 +15,7 @@ Authoritative specification for Schnapps's two modeling dialects, semantic selec
 
 | Dialect | CLI `--dialect` values | Structure | Formal grammar |
 | --- | --- | --- | --- |
-| `Schnapps-Pipe` (default) | `pipe`, `schnapps-pipe`, `a`, `default` | Expression pipeline: `name = prim \| op \| op` (a line starting with `\|`, `+` or `-` continues the one above), macros (`def name(p1, p2=default) = expr`), list comprehensions (`[expr for i in range(n)]`, 1/2/3-arg `range`, `[expr for x in xs]`, `[expr for (x,z) in pairs]`), list concatenation (`[..] + [..]`), arithmetic (`+ - * / // % sqrt sin cos tan asin acos atan atan2 abs deg rad floor ceil round min max clamp pow rand len sum pi`, see [Expression maths](#expression-maths)), keyword arguments, and coordinate lists `at=[(x,y,z), ...]`. | `grammar/schnapps_pipe.gbnf` (`spec --gbnf`) |
+| `Schnapps-Pipe` (default) | `pipe`, `schnapps-pipe`, `a`, `default` | Expression pipeline: `name = prim \| op \| op` (a line starting with `\|`, `+` or `-` continues the one above), macros (`def name(p1, p2=default) = expr`), list comprehensions (`[expr for i in range(n)]`, 1/2/3-arg `range`, `[expr for x in xs]`, `[expr for (x,z) in pairs]`), list concatenation (`[..] + [..]`), arithmetic (`+ - * / // % sqrt exp sin cos tan asin acos atan atan2 abs deg rad floor ceil round min max clamp pow rand len sum pi`, see [Expression maths](#expression-maths)), keyword arguments, and coordinate lists `at=[(x,y,z), ...]`. | `grammar/schnapps_pipe.gbnf` (`spec --gbnf`) |
 | `Schnapps-DSL` (compact) | `compact`, `dsl`, `schnapps-dsl`, `b` | Line-oriented imperative statements (`new`, `add`, `sub`, `int`, `bev`, `shl`, `ext`, `ins`, `subdiv`, `mov`, `rot`, `scl`, `z0`, `mir`, `del`, `ckpt`, `rb`, `undo`, `units`). | Built-in EBNF (`spec --dialect compact`) |
 
 ## Expression maths
@@ -35,14 +35,14 @@ Every expression in `Schnapps-Pipe` can use these, inside `at=[...]` comprehensi
 | `xs[i]`, `xs[a:b:step]` | Index (negative counts from the end) or Python slice of a list: any part may be left out, bounds clamp, a negative step walks backwards (`xs[::-1]`). | Index out of range, a fractional bound, step `0` |
 | `len(xs)` | Count the top-level items in a list or the Unicode scalar values in a string. | The input is neither a list nor a string |
 | `sum(xs)` | Add the numbers in a list from left to right. An empty list gives zero. | The input is not a numeric list or the total is non-finite |
-| `pow(base, exp)` | `base` raised to `exp`. | A result that is not finite, such as `pow(-8, 1/3)` |
+| `pow(base, exp)`, `exp(x)` | `base` raised to `exp` (there is no `**`); e raised to `x`. | A result that is not finite, such as `pow(-8, 1/3)` |
 | `rand(i, seed=0)` | A number in `[0, 1)` fixed by `i` and `seed`. It has no state, so the same whole-number arguments give the same number on every run, platform and call order; use the loop index and a literal seed, as in `rand(i, 7)`. | `i` or `seed` is not a whole number from `-2^32` to `2^32` |
 
 A zero result is always `0`, never `-0`, and a result that is not finite is an error.
 Pass one input to `len` or `sum`, either by position or with the keyword `xs=` or `list=`.
 For example, `p = box(len([1,2,3]), sum([1,2,3]), len("abcd"))` builds a 3 × 6 × 4 box.
 
-`sin`, `cos`, `atan2` and `pow` come from the platform maths library and can differ in the last bit between native and WASM.
+`sin`, `cos`, `atan2`, `exp` and `pow` come from the platform maths library and can differ in the last bit between native and WASM.
 `floor`, `ceil`, `round` and `%` of such a value can therefore differ between the two when it sits exactly on a boundary, as in any language that uses the platform library.
 `rand` takes whole numbers so that passing such a value straight in fails with an error on at least one of the two instead of moving a part; a whole number computed from it, for example with `round` or a subtraction, can still differ.
 `rand` is SplitMix64 over the IEEE-754 bits of both arguments, with `-0` taken as `0`: `(mix(bits(i) ^ mix(bits(seed))) >> 11) / 2^53`.

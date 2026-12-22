@@ -180,6 +180,9 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 out.push((Tok::Minus, line));
                 i += 1;
             }
+            '*' if chars.get(i + 1) == Some(&'*') => {
+                return Err(format!("line {line}: no operator '**', write pow(base, exponent)"));
+            }
             '*' => {
                 out.push((Tok::Star, line));
                 i += 1;
@@ -685,7 +688,7 @@ fn warn_if_clamped(
 /// Maximum number of positional arguments each function accepts.
 fn max_call_positional(name: &str) -> Option<usize> {
     Some(match name {
-        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => 1,
+        "sqrt" | "exp" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => 1,
         "atan2" => 2,
         "floor" | "ceil" | "round" => 1,
         "pow" | "rand" => 2,
@@ -874,6 +877,7 @@ const CALL_NAMES: &[&str] = &[
     "decal_anchor",
     "anchor",
     "sqrt",
+    "exp",
     "sin",
     "cos",
     "tan",
@@ -1043,7 +1047,7 @@ fn is_keyword(name: &str) -> bool {
 
 fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
-        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => &["x"],
+        "sqrt" | "exp" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => &["x"],
         "atan2" => &["y", "x"],
         "floor" | "ceil" | "round" => &["x"],
         "min" | "max" => &[],
@@ -2803,6 +2807,7 @@ impl<'a> Parser<'a> {
                 // max/min rather than f64::clamp, which panics on a NaN bound.
                 return finite_result(x.max(lo).min(hi), &ctx);
             }
+            "exp" => return finite_result(get_num(0, "x", None)?.exp(), &ctx),
             "pow" => {
                 let base = get_num(0, "base", None)?;
                 let exp = get_num(1, "exp", None)?;
