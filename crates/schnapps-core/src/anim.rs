@@ -15,6 +15,8 @@ const BLEND_STEP: f64 = 5.0;
 /// Largest turn, in degrees, between two moments that [`Animation::moments`] returns.
 const CHECK_TURN: f64 = 10.0;
 const MAX_KEYS: usize = 100_000;
+/// Seconds by which a computed time may miss the end of its clip: `40 * 0.035` is more than `1.4`.
+pub(crate) const TIME_SLACK: f64 = 1e-6;
 /// Name ending of a clip that Godot's importer loops (it ignores `extras`) and drops.
 pub const LOOP_SUFFIX: &str = "-loop";
 
@@ -139,6 +141,14 @@ impl Track {
         matches!(self.motion, Motion::Turn(_))
     }
 
+    /// The glTF channel it writes to; a node has one of each.
+    fn path(&self) -> &'static str {
+        match self.motion {
+            Motion::Turn(_) | Motion::Aim(_) => "rotation",
+            Motion::Slide(_) => "translation",
+        }
+    }
+
     fn end(&self) -> f64 {
         self.keys[self.keys.len() - 1].0
     }
@@ -160,6 +170,14 @@ impl Animation {
     pub fn length(&self) -> f64 {
         let ends = self.tracks.iter().map(Track::end).chain(self.marks.iter().map(|m| m.1));
         self.length.unwrap_or_else(|| ends.fold(0.0, f64::max))
+    }
+
+    /// This clip as a player shows it after `before` stopped at `t`: what only `before` moves stays there.
+    pub fn after(mut self, before: &Animation, t: f64) -> Self {
+        let held = |k: &&Track| !self.tracks.iter().any(|own| own.part == k.part && own.path() == k.path());
+        let held: Vec<Track> = before.tracks.iter().filter(held).map(|k| Track { keys: vec![(0.0, k.value(t))], ..k.clone() }).collect();
+        self.tracks.extend(held);
+        self
     }
 
     /// `part` repeats what `leader` does in this clip so far, times `ratio`. With `motion` it turns
@@ -277,7 +295,7 @@ impl Animation {
             return Err(format!("length must be above 0 s, got {length}"));
         }
         for t in &self.tracks {
-            if t.end() > length {
+            if t.end() > length + TIME_SLACK {
                 return Err(format!("'{}' has a key at {} s, after the end of the clip ({length} s)", t.part, t.end()));
             }
             if t.turns() {
@@ -288,7 +306,7 @@ impl Animation {
                 return Err(format!("'{}' takes its turn from aim(); drop its other turn() or aim()", t.part));
             }
         }
-        match self.marks.iter().find(|(_, t)| !(0.0..=length).contains(t)) {
+        match self.marks.iter().find(|(_, t)| !(0.0..=length + TIME_SLACK).contains(t)) {
             Some((name, t)) => Err(format!("mark '{name}' at {t} s is outside the clip (0..{length} s)")),
             None => Ok(()),
         }
@@ -423,8 +441,7 @@ pub(crate) fn write_gltf(
         };
         for (i, track) in clip.tracks.iter().enumerate() {
             // Turns of one part share a channel, and so do its slides: written at the first of them.
-            let kind = std::mem::discriminant(&track.motion);
-            let same = |t: &&Track| t.part == track.part && std::mem::discriminant(&t.motion) == kind;
+            let same = |t: &&Track| t.part == track.part && t.path() == track.path();
             if clip.tracks[..i].iter().any(|t| same(&t)) {
                 continue;
             }
@@ -443,12 +460,12 @@ pub(crate) fn write_gltf(
                     let mut times = clip.turn_times(&track.part).map_err(fail)?;
                     hold(&mut times);
                     let data: Vec<f32> = times.iter().flat_map(|&t| turned(clip.motion(&track.part, Vec3::ZERO, t).rotation)).collect();
-                    add(node, "rotation", &times, &data);
+                    add(node, track.path(), &times, &data);
                 }
                 Motion::Aim(_) => {
                     let (times, turns): (Vec<f64>, Vec<_>) = track.turned.iter().copied().unzip();
                     let data: Vec<f32> = turns.into_iter().flat_map(turned).collect();
-                    add(node, "rotation", &times, &data);
+                    add(node, track.path(), &times, &data);
                 }
                 Motion::Slide(_) => {
                     let slides: Vec<(&Track, Vec3)> = clip.tracks.iter().filter(same)
@@ -464,7 +481,7 @@ pub(crate) fn write_gltf(
                         .iter()
                         .flat_map(|&t| slides.iter().fold(home, |p, (s, d)| p + *d * s.value(t)).to_f32_array())
                         .collect();
-                    add(node, "translation", &times, &data);
+                    add(node, track.path(), &times, &data);
                 }
             }
         }

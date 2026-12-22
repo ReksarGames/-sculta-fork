@@ -91,9 +91,11 @@ schnapps look --anim open --time 0.4 -o pose.png box.schnapps
 schnapps look --anim open --video open.mp4 box.schnapps
 schnapps look --anim open --video open.mp4 --view "left;34" --orbit 40 --fps 24 --size 384 box.schnapps
 schnapps look --anim open --frames frames/ box.schnapps
+schnapps look --anim unlock --time 0.5 --anim open --time 0.4 -o pose.png box.schnapps
 ```
 
 - `--time` draws one pose with every other `look` option, reference comparison included. Also in the MCP `look` tool (`anim`, `time`).
+- Several `--anim`, each with its `--time`, show one clip after another: the last one is played, and what only the earlier ones move stays where they stopped. The last one may be a `--video`.
 - `--video` needs an installed `ffmpeg`. `--frames DIR` writes `frame_0001.png` and on without it.
 - The camera of each view is held for the whole clip. It fits all poses, so nothing leaves the picture and the scale never changes. `--orbit` turns it by that many degrees from the first to the last frame.
 - Frames: `length * fps`, plus one for the last pose unless the clip loops. The script is evaluated once; frames only move the parts.

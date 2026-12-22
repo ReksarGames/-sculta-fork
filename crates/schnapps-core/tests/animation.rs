@@ -521,6 +521,11 @@ fn unusable_clips_are_refused() {
     let mut clip = open_clip();
     clip.length = Some(1.0);
     assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("after the end"));
+    // Computed times may miss the end by rounding.
+    clip.length = Some(1.2 - 1e-12);
+    clip.marks.push(("end".into(), 1.2));
+    s.set_animation(clip.clone()).unwrap();
+    s.remove_part("open").unwrap();
     clip.length = None;
     clip.marks.push(("late".into(), -0.1));
     assert!(s.set_animation(clip.clone()).unwrap_err().to_string().contains("mark 'late'"));
@@ -585,6 +590,21 @@ fn a_still_shows_the_pose_and_a_video_holds_its_camera() {
     assert!(still.text.contains("anim 'open' at 1.5 of 1.5 s") && still.text.contains("max 1.0000,0.9000,2.1000"), "{}", still.text);
     o.time = Some(2.0);
     assert!(look(&s, &o).err().unwrap().contains("outside animation 'open'"));
+
+    // The knob slides in a clip of its own, on the lid that another clip left open.
+    s.set_animation(Animation { name: "knob".into(), tracks: vec![slide("Knob", Vec3::Z, &[(0.0, 0.0), (1.0, 1.0)])], ..Default::default() }).unwrap();
+    s.set_animation(Animation { name: "back".into(), tracks: vec![turn("Lid", -Vec3::X, &[(0.0, 90.0), (1.0, 0.0)], Ease::Linear)], ..Default::default() }).unwrap();
+    let still = |keys: &[(&str, &str)]| {
+        let mut o = LookOptions { size: 64, ..Default::default() };
+        keys.iter().try_for_each(|(k, v)| o.set(k, v)).and_then(|()| look(&s, &o)).map(|l| l.text)
+    };
+    let both = still(&[("anim", "open"), ("time", "1.5"), ("anim", "knob"), ("time", "1")]).unwrap();
+    assert!(both.contains("anim 'knob' at 1 of 1 s after 'open' at 1.5 s") && both.contains("max 1.0000,1.9000,2.1000"), "{both}");
+    // A clip starts from the rest pose: the later one moves the lid alone.
+    let shut = still(&[("anim", "open"), ("time", "1.5"), ("anim", "back"), ("time", "1")]).unwrap();
+    assert!(shut.contains("max 1.0000,0.5000,1.4000"), "{shut}");
+    assert!(still(&[("anim", "open"), ("anim", "knob"), ("time", "1")]).unwrap_err().contains("give the time of 'open' before the next anim"));
+    assert!(still(&[("anim", "open"), ("time", "2"), ("anim", "knob"), ("time", "1")]).unwrap_err().contains("outside animation 'open'"));
 
     o.time = None;
     for (view, orbit) in [("left", 0.0), ("34", 0.0), ("34", 90.0), ("-90,10", 360.0)] {

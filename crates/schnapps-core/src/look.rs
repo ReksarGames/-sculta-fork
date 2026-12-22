@@ -10,6 +10,7 @@
 //! The model panel then uses that exact transform (`px_per_unit` + look-at point), and the
 //! silhouette mask is rasterised here with the same projection, independent of shading.
 
+use crate::anim::{Animation, TIME_SLACK};
 use crate::math::Vec3;
 use crate::render::look::{hold_camera, parse_view, sheet_tiles, view_basis, RenderOptions, DEFAULT_SHEET};
 use crate::{PolyMesh, Scene};
@@ -64,6 +65,8 @@ pub struct LookOptions {
     /// Show the scene as this clip has it at `time` seconds.
     pub anim: Option<String>,
     pub time: Option<f64>,
+    /// Clips played before `anim`, each stopped at its second.
+    pub before: Vec<(String, f64)>,
     /// Only the numbers (IoU + miss regions): no shaded panels, `png` is empty (`schnapps check`).
     pub text_only: bool,
 }
@@ -89,6 +92,7 @@ impl Default for LookOptions {
             fill_holes: true,
             anim: None,
             time: None,
+            before: Vec::new(),
             text_only: false,
         }
     }
@@ -115,7 +119,7 @@ calib: calibration JSON (default <ref>.calib.json); save_calib: store this call'
 align: auto|bbox|calib; compare: full|overlay; thresh: reference background distance (default 15); \
 fill_holes: true|false; renderer: ortho, focus, highlight, wire, labels, grid, no_ref (hide refimage planes), no_tex, \
 outline, ao; hide: leave these parts out (A,B); cols: panels/tiles per row (default up to 3); \
-tile: sheet tile px (default min(size, 320)); anim, time: the pose of this anim() clip at this second";
+tile: sheet tile px (default min(size, 320)); anim, time: the pose of this anim() clip at this second (repeat both to pose one clip after another)";
 
 fn parse_bool(key: &str, v: &str) -> Result<bool, String> {
     match v.trim().to_ascii_lowercase().as_str() {
@@ -231,7 +235,12 @@ impl LookOptions {
                 }
             }
             "fill_holes" => self.fill_holes = parse_bool(key, value)?,
-            "anim" => self.anim = Some(value.trim().to_string()),
+            "anim" => {
+                if let Some(first) = self.anim.replace(value.trim().to_string()) {
+                    let t = self.time.take().ok_or_else(|| format!("look: give the time of '{first}' before the next anim"))?;
+                    self.before.push((first, t));
+                }
+            }
             "time" => self.time = Some(parse_num(key, value)?),
             _ => return Err(format!("look: unknown option '{key}' (valid: {})", LOOK_KEYS.join(", "))),
         }
@@ -655,6 +664,30 @@ fn calib_entry(calib: &Value, view: &str) -> Option<([u32; 4], Transform)> {
 /// Most frames of one [`look_video`].
 const MAX_FRAMES: f64 = 20_000.0;
 
+/// Clip `name`, with the parts that only the clips of `o.before` move left where those stopped.
+fn clip_of(scene: &Scene, o: &LookOptions, name: &str) -> Result<Animation, String> {
+    let find = |n: &str| scene.animation(n).cloned().map_err(|e| format!("look: {e}"));
+    let mut last: Option<(Animation, f64)> = None;
+    let after = |clip: Animation, last: &Option<(Animation, f64)>| match last {
+        Some((before, t)) => clip.after(before, *t),
+        None => clip,
+    };
+    for (n, t) in &o.before {
+        let clip = after(find(n)?, &last);
+        check_time(&clip, *t)?;
+        last = Some((clip, *t));
+    }
+    Ok(after(find(name)?, &last))
+}
+
+fn check_time(clip: &Animation, t: f64) -> Result<(), String> {
+    let length = clip.length();
+    if !(0.0..=length + TIME_SLACK).contains(&t) {
+        return Err(format!("look: time {t} is outside animation '{}' (0..{length} s)", clip.name));
+    }
+    Ok(())
+}
+
 /// Draw every frame of clip `o.anim` and hand it to `emit`; returns a one-line summary.
 ///
 /// The camera of each view is held for the whole clip: it fits all poses, so nothing leaves the
@@ -662,7 +695,7 @@ const MAX_FRAMES: f64 = 20_000.0;
 /// frame. A clip that does not loop gets one more frame, so its last pose is shown.
 pub fn look_video(scene: &Scene, o: &LookOptions, fps: f64, orbit: f64, mut emit: impl FnMut(&Canvas) -> Result<(), String>) -> Result<String, String> {
     let name = o.anim.as_deref().ok_or("look: a video needs anim=<clip>")?;
-    let clip = scene.animation(name).map_err(|e| format!("look: {e}"))?;
+    let clip = &clip_of(scene, o, name)?;
     if o.reference.is_some() || o.sheet.is_some() || o.views.iter().any(|v| v.eq_ignore_ascii_case("sheet")) || o.time.is_some() {
         return Err("look: a video takes views, not ref, sheet or time".into());
     }
@@ -715,14 +748,15 @@ pub fn look(scene: &Scene, o: &LookOptions) -> Result<LookOutput, String> {
     let Some(name) = &o.anim else {
         return if o.time.is_some() { Err("look: 'time' needs 'anim'".into()) } else { look_still(scene, o, "") };
     };
-    let length = scene.animation(name).map_err(|e| format!("look: {e}"))?.length();
+    let clip = clip_of(scene, o, name)?;
+    let length = clip.length();
     let t = o.time.ok_or_else(|| format!("look: animation '{name}' needs a time, 0..{length} s"))?;
-    if !(0.0..=length).contains(&t) {
-        return Err(format!("look: time {t} is outside animation '{name}' (0..{length} s)"));
-    }
-    let posed = scene.posed(name, t).map_err(|e| format!("look: {e}"))?;
+    check_time(&clip, t)?;
+    let mut posed = scene.clone();
+    scene.pose_into(&mut posed, &clip, t);
     let mut out = look_still(&posed, o, &format!("  {name} {t} s"))?;
-    out.text = format!("anim '{name}' at {t} of {length} s\n{}", out.text);
+    let before: String = o.before.iter().map(|(n, t)| format!(" after '{n}' at {t} s")).collect();
+    out.text = format!("anim '{name}' at {t} of {length} s{before}\n{}", out.text);
     Ok(out)
 }
 

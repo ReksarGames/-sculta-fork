@@ -13,7 +13,7 @@ pub const USAGE: &str = "[--view 34|front|back|left|right|top|iso|AZ,EL[;...]|sh
 [--part NAME [--isolate]] [--hide A,B] [--cols N] [--tile PX] [--zoom F] [--size PX] [--ortho|--persp] [--focus A,B] [--highlight A,B] [--wire] [--labels] \
 [--grid] [--no-ref] [--no-tex] [--no-outline] [--no-ao] [--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--calib FILE] [--save-calib] [--align auto|bbox|calib] \
 [--compare full|overlay] [--thresh N] [--no-fill-holes]] \
-[--anim CLIP --time SEC | --anim CLIP [--video OUT.mp4] [--frames DIR] [--fps N] [--orbit DEG]] [--out|-o PNG] <file.schnapps>";
+[[--anim EARLIER --time SEC ...] --anim CLIP [--time SEC | [--video OUT.mp4] [--frames DIR] [--fps N] [--orbit DEG]]] [--out|-o PNG] <file.schnapps>";
 
 #[derive(Debug)]
 pub struct LookArgs {
@@ -198,6 +198,8 @@ mod tests {
     fn clip_options() {
         let a = parse(&s(&["f.schnapps", "--anim", "open", "--time", "0.4"])).unwrap();
         assert_eq!((a.opts.anim.as_deref(), a.opts.time, a.movie), (Some("open"), Some(0.4), None));
+        let a = parse(&s(&["f.schnapps", "--anim", "open", "--time", "0.4", "--anim", "press", "--video", "o.mp4"])).unwrap();
+        assert_eq!((a.opts.anim.as_deref(), a.opts.time, a.opts.before), (Some("press"), None, vec![("open".to_string(), 0.4)]));
         let b = parse(&s(&["f.schnapps", "--anim", "open", "--video", "o.mp4", "--orbit", "-40"])).unwrap();
         assert_eq!(b.movie, Some(Movie { video: Some("o.mp4".into()), frames: None, fps: 30.0, orbit: -40.0 }));
         assert!(parse(&s(&["f.schnapps", "--anim", "open", "--orbit", "40"])).unwrap_err().contains("need --video"));
