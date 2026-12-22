@@ -146,3 +146,74 @@ fn spec_lists_the_statements() {
         assert!(op_usage_hint(op).is_some() && topic.contains(&format!("{op}(")) && schnapps_lang::SPEC_PIPE.contains(&format!("{op}(")), "{op}");
     }
 }
+
+/// Darkest vertex colour of a part: 1 = open sky.
+fn darkest(s: &Scene, part: &str) -> f32 {
+    s.get_part(part).unwrap().faces.iter().flat_map(|f| f.colors.iter().map(|c| c[0])).fold(1.0, f32::min)
+}
+
+/// A rail with a knob on it, hidden in the bore of a fixed body.
+const RAIL: &str = r#"
+Body = box(0.4, 0.4, 0.2) | cut(box(0.3, 0.3, 0.3))
+Rail = box(0.2, 0.2, 0.05)
+Knob = box(0.05, 0.05, 0.05, at=(0, 0, 0.05)) | parent("Rail")
+"#;
+
+#[test]
+fn bakes_do_not_shade_parts_a_clip_moves_apart() {
+    let go = "anim(\"go\") | slide(\"Rail\", z, [(0, 0), (1, 0.5)])\n";
+    let run = |clip: &str, tail: &str| {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &format!("{RAIL}{clip}bake_ao(dist=0.2, {tail})\n")).unwrap();
+        s
+    };
+    let alone = |part: &str| {
+        let mut s = Scene::new();
+        let gone: String = ["Body", "Rail", "Knob"].iter().filter(|n| **n != part).map(|n| format!("del(\"{n}\")\n")).collect();
+        eval_script(&mut s, Dialect::Pipe, &format!("{RAIL}{gone}bake_ao(dist=0.2)\n")).unwrap();
+        darkest(&s, part)
+    };
+    let (closed, moving) = (run("", ""), run(go, ""));
+    assert!(darkest(&closed, "Rail") < 0.7, "{}", darkest(&closed, "Rail"));
+    // The body keeps its own inner shade; the knob still shades the rail it rides on.
+    assert_eq!(darkest(&moving, "Body"), alone("Body"));
+    assert!(darkest(&moving, "Knob") < alone("Knob") && darkest(&moving, "Rail") > darkest(&closed, "Rail"));
+    // Refined parts, the wear mask and the texture bake follow the same rule.
+    assert!(darkest(&run(go, "max_edge=0.05"), "Rail") > darkest(&run("", "max_edge=0.05"), "Rail"));
+    let cavity = |clip: &str| {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &format!("{RAIL}{clip}bake_wear(edge=0, cavity=0.2, width=1)\n")).unwrap();
+        s.get_part("Rail").unwrap().faces.iter().flat_map(|f| f.colors.iter().map(|c| c[3])).fold(1.0, f32::min)
+    };
+    assert!(cavity(go) > cavity(""), "{} {}", cavity(go), cavity(""));
+    // Two plates face to face: nothing is left to shade once one of them moves away.
+    let tex = |clip: &str, opts: &str| {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &format!("Plate = box(1, 1, 0.1)\nLid = box(1, 1, 0.1, z0=0.1)\n{clip}bake_ao_tex(size=64, samples=8, dist=1{opts})\n")).unwrap();
+        s.get_part("Plate").unwrap().materials[0].occlusion_tex.clone().unwrap().data
+    };
+    let lift = "anim(\"go\") | slide(\"Lid\", z, [(0, 0), (1, 0.5)])\n";
+    assert_ne!(tex("", ""), tex("", ", strength=0"));
+    assert_eq!(tex(lift, ""), tex("", ", strength=0"));
+}
+
+#[test]
+fn a_clip_after_the_bake_warns_about_baked_parts_only() {
+    let warned = |script: &str| run(script).unwrap().1.contains("keeps the shade of the closed pose");
+    let open = "anim(\"open\") | turn(\"Lid\", x, [(0, 0), (1, 90)])";
+    assert!(warned(&format!("bake_ao()\n{open}")));
+    assert!(!warned(&format!("{open}\nbake_ao()")));
+    assert!(!warned("bake_ao()\nNew = box(1, 1, 1)\nanim(\"a\") | slide(\"New\", x, [(0, 0), (1, 1)])"));
+}
+
+#[test]
+fn see_through_materials_can_let_light_pass() {
+    let dial = |glass: &str, opts: &str| {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &format!("Dial = box(1, 1, 0.1)\nGlass = box(1, 1, 0.1, at=(0, 0, 0.2)) | mat(\"G\", {glass})\nbake_ao(dist=1{opts})\n")).unwrap();
+        s.get_part("Dial").unwrap().faces.iter().flat_map(|f| f.colors.iter().map(|c| c[0]).collect::<Vec<_>>()).fold(1.0, f32::min)
+    };
+    assert_eq!(dial("alpha=0.1", ""), dial("alpha=1", ", see_through=true"));
+    assert!(dial("alpha=0.1", "") < 0.95);
+    assert!(["alpha=0.1", "transmission=1"].iter().all(|glass| dial(glass, ", see_through=true") > 0.999));
+}

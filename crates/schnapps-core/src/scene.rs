@@ -1887,6 +1887,11 @@ impl Scene {
             .collect()
     }
 
+    /// True when `clip` moves `part`, itself or with what it hangs on.
+    pub fn clip_moves(&self, clip: &Animation, part: &str) -> bool {
+        clip.tracks.iter().any(|t| is_under(&self.node_path(part), &self.part_node_path(&t.part)))
+    }
+
     /// Box corners of the parts `keep` accepts at moments all along the clip, in the look
     /// renderer's axes: what one camera has to hold.
     pub(crate) fn clip_extent(&self, clip: &Animation, keep: impl Fn(&str) -> bool) -> Vec<Vec3> {
@@ -2134,8 +2139,28 @@ impl Scene {
         self.occluders.keys().map(String::as_str).collect()
     }
 
+    /// Set of every mesh of a bake (`names`, then instances, then occluders): what the same nodes
+    /// carry in every clip stays together. Without clips all are in set 0; occluders never move.
+    fn bake_sets(&self, names: &[String]) -> Vec<usize> {
+        let movers: Vec<BTreeMap<String, Trs>> = self.animations.iter().map(|clip| self.motions(clip, 0.0)).collect();
+        let mut seen = vec![vec![None; movers.len()]];
+        let instances = self.instances.values().flatten().map(|i| i.group.clone().unwrap_or_default());
+        let paths = names.iter().map(|n| self.node_path(n)).chain(instances).chain(self.occluders.keys().map(|_| String::new()));
+        paths
+            .map(|path| {
+                let key: Vec<Option<&String>> =
+                    movers.iter().map(|own| own.keys().filter(|k| is_under(&path, k)).max_by_key(|k| k.len())).collect();
+                seen.iter().position(|k| *k == key).unwrap_or_else(|| {
+                    seen.push(key);
+                    seen.len() - 1
+                })
+            })
+            .collect()
+    }
+
     /// Bake scene-aware vertex colors into every named part: `ao` multiplies ray-traced AO into RGB,
     /// `wear` writes the edge-wear mask into alpha. Instances occlude but keep their own colors.
+    /// Parts that a clip moves apart do not shade each other.
     /// The surface is unchanged (AO refinement only splits edges in place), so certificates carry
     /// over; invariants are recounted for refined parts. Returns the baked part names and the AO
     /// refinement stats (same order; empty without `ao`).
@@ -2153,12 +2178,13 @@ impl Scene {
             self.instances.values().flatten().map(|i| i.trs.transform_mesh(&i.mesh)).collect();
         let inst_refs: Vec<&PolyMesh> =
             inst_meshes.iter().chain(self.occluders.values().map(|m| &**m)).collect();
+        let sets = self.bake_sets(&names);
         let mut added = crate::bake::AoRefineStats::default();
         if let Some(p) = ao {
-            added = crate::bake::bake_ao(&mut meshes, &inst_refs, p).map_err(SceneError::OpFailed)?;
+            added = crate::bake::bake_ao(&mut meshes, &inst_refs, &sets, p).map_err(SceneError::OpFailed)?;
         }
         if let Some(p) = wear {
-            crate::bake::bake_wear(&mut meshes, &inst_refs, p).map_err(SceneError::OpFailed)?;
+            crate::bake::bake_wear(&mut meshes, &inst_refs, &sets, p).map_err(SceneError::OpFailed)?;
         }
         for (name, mesh) in names.iter().zip(meshes) {
             let entry = Arc::clone(&self.parts[name]);
@@ -2239,7 +2265,7 @@ impl Scene {
             self.instances.values().flatten().map(|i| i.trs.transform_mesh(&i.mesh)).collect();
         let inst_refs: Vec<&PolyMesh> =
             inst_meshes.iter().chain(self.occluders.values().map(|m| &**m)).collect();
-        let stats = crate::texbake::bake_ao_tex(&mut meshes, &inst_refs, params)
+        let stats = crate::texbake::bake_ao_tex(&mut meshes, &inst_refs, &self.bake_sets(&names), params)
             .map_err(SceneError::OpFailed)?;
         for (name, mesh) in names.iter().zip(meshes) {
             let entry = Arc::clone(&self.parts[name]);

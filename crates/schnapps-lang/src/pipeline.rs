@@ -1060,10 +1060,10 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "section" => &["part", "p", "z"],
         "features" | "facts" => &["part", "p"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
-        "bake_ao" => &["samples", "dist", "strength", "max_edge", "tol", "budget"],
+        "bake_ao" => &["samples", "dist", "strength", "max_edge", "tol", "budget", "see_through"],
         "bake_wear" => &["edge", "cavity", "samples", "width", "show"],
         "bake_ao_tex" => &[
-            "size", "margin", "samples", "dist", "strength", "wear", "edge", "cavity", "wear_samples", "width",
+            "size", "margin", "samples", "dist", "strength", "wear", "edge", "cavity", "wear_samples", "width", "see_through",
         ],
         "bake_normal" => &["from", "to", "size", "margin", "cage", "uv"],
         "group" => &["path", "name", "parts", "children", "pivot"],
@@ -1218,6 +1218,8 @@ struct Parser<'a> {
     defined_mats: HashMap<String, schnapps_core::Material>,
     /// Undefined name-only materials already warned about.
     warned_mats: std::collections::HashSet<String>,
+    /// Parts there were at the last bake: a later clip that moves one warns.
+    baked_parts: Vec<String>,
 }
 
 #[inline]
@@ -1393,6 +1395,11 @@ impl<'a> Parser<'a> {
             Val::Anim(clip) => {
                 self.scene.set_animation((**clip).clone()).map_err(|e| format!("line {line}: {e}"))?;
                 self.scene.push_note(format!("line {line}: {}", clip.summary()));
+                if let Some(part) = self.baked_parts.iter().find(|p| self.scene.clip_moves(clip, p)) {
+                    self.scene.push_warning(format!(
+                        "line {line}: anim '{}' moves '{part}', which was baked earlier: it keeps the shade of the closed pose. Put bake_ao()/bake_wear()/bake_ao_tex() after every anim()", clip.name
+                    ));
+                }
                 Ok(())
             }
             _ => Ok(()),
@@ -3095,6 +3102,7 @@ impl<'a> Parser<'a> {
                             Some(v) => whole_count_named(v.as_num(&ctx)?, "budget", &ctx)?,
                             None => d.budget,
                         },
+                        see_through: kw.get("see_through").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
                     };
                     self.scene.bake_parts(Some(&p), None)
                 } else {
@@ -3131,6 +3139,7 @@ impl<'a> Parser<'a> {
                     self.scene.push_note(format!("{ctx}: AO refinement added {} triangles ({why}): {parts}", st.total()));
                 }
                 self.refresh_part_vars();
+                self.baked_parts = self.scene.part_names();
                 return Ok(Val::Bool(true));
             }
             // Texture bake into a generated uv2 atlas: call last, after the geometry and any bake_ao.
@@ -3152,6 +3161,7 @@ impl<'a> Parser<'a> {
                         samples: count("samples", da.samples)?,
                         dist: num("dist")?.unwrap_or(da.dist),
                         strength: num("strength")?.map_or(da.strength, |x| x as f32),
+                        see_through: kw.get("see_through").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
                         ..da
                     },
                     wear: wear
@@ -3182,6 +3192,7 @@ impl<'a> Parser<'a> {
                     if st.overlap > 0 { format!(", {} overlapping texels", st.overlap) } else { String::new() },
                 ));
                 self.refresh_part_vars();
+                self.baked_parts = self.scene.part_names();
                 return Ok(Val::Bool(true));
             }
             // Normal map of high part(s) onto low part(s); the high parts become bake-only.
@@ -5565,6 +5576,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         invariant_err: None,
         defined_mats: HashMap::new(),
         warned_mats: Default::default(),
+        baked_parts: Vec::new(),
     };
     p.run().map_err(|msg| {
         p.invariant_err

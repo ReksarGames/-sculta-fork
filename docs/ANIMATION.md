@@ -41,6 +41,8 @@ group("cab/door", ["Panel", "Knob"], pivot=(0.4, 0, 0))
 anim("open") | turn("cab/door", axis=z, keys=[(0, 0), (0.8, 95)], ease="out")
 ```
 
+Bake last: `bake_ao()`, `bake_wear()` and `bake_ao_tex()` after every `anim()`. Parts that a clip moves apart then do not shade each other, so what is hidden at rest is not black when it slides out. A clip added after the bake warns: its parts keep the shade of the closed pose.
+
 ### In the GLB
 
 - Export the scene (`--scene`): a single-part file has no animations.
