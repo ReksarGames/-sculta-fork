@@ -86,7 +86,7 @@ anim("open")
 
 ### Swapping parts
 
-A red lamp core turns green, a cartridge leaves the magazine: `hide("CoreRed", 0.5) | show("CoreGreen", 0.5)`. Several of them on one part go in order of time. Everything parented to the part goes with it, and hidden parts do not collide. At rest both parts are drawn, so model the second one a little smaller inside the first. In the file it is a `STEP` channel that sets the scale of the node to 0 or 1.
+A red lamp core turns green, a cartridge leaves the magazine: `hide("CoreRed", 0.5) | show("CoreGreen", 0.5)`. Several of them on one part go in order of time. Everything parented to the part goes with it, and hidden parts do not collide. At rest both parts are drawn, so model the second one a little smaller inside the first. In the file it is a `STEP` channel that sets the scale of the node to 1 or, hidden, to 0.001 (a physics engine cannot use a collider of scale 0).
 
 Bake last: `bake_ao()`, `bake_wear()` and `bake_ao_tex()` after every `anim()`. Parts that a clip moves apart then do not shade each other, so what is hidden at rest is not black when it slides out. A clip added after the bake warns: its parts keep the shade of the closed pose.
 

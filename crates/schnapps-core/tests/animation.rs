@@ -436,7 +436,7 @@ fn a_part_is_swapped_for_another_at_a_moment() {
     assert_eq!(scales.len(), 2);
     let sampler = &anim["samplers"][scales[0]["sampler"].as_u64().unwrap() as usize];
     assert_eq!((&scales[0]["target"]["node"], &sampler["interpolation"]), (&serde_json::json!(glb.node("Knob")), &serde_json::json!("STEP")));
-    assert_eq!(glb.floats(&sampler["output"]), [[1.0; 3], [0.0; 3], [1.0; 3], [1.0; 3]]);
+    assert_eq!(glb.floats(&sampler["output"]), [[1.0; 3], [f64::from(0.001f32); 3], [1.0; 3], [1.0; 3]]);
     let times: Vec<f32> = glb.floats(&sampler["input"]).iter().map(|t| t[0] as f32).collect();
     assert_eq!(times, [0.0, 0.5, 0.9, 1.0]);
 

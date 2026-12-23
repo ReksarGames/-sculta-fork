@@ -15,6 +15,8 @@ const BLEND_STEP: f64 = 5.0;
 /// Largest turn, in degrees, between two moments that [`Animation::moments`] returns.
 const CHECK_TURN: f64 = 10.0;
 const MAX_KEYS: usize = 100_000;
+/// Scale of a hidden node in the file: a physics engine cannot invert a collider of scale 0.
+const HIDDEN_SCALE: f64 = 0.001;
 /// Seconds by which a computed time may miss the end of its clip: `40 * 0.035` is more than `1.4`.
 pub(crate) const TIME_SLACK: f64 = 1e-6;
 /// Name ending of a looping clip in the file: Godot's importer reads a loop only from it, and drops it.
@@ -518,7 +520,7 @@ pub(crate) fn write_gltf(
                 Motion::Show => {
                     let mut times: Vec<f64> = track.keys.iter().map(|k| k.0).collect();
                     hold(&mut times);
-                    let data: Vec<f32> = times.iter().flat_map(|&t| [0, 1, 2].map(|i| (rest("scale", i, 1.0) * track.value(t)) as f32)).collect();
+                    let data: Vec<f32> = times.iter().flat_map(|&t| [0, 1, 2].map(|i| (rest("scale", i, 1.0) * track.value(t).max(HIDDEN_SCALE)) as f32)).collect();
                     add(node, track.path(), &times, &data);
                 }
                 Motion::Slide(_) => {
