@@ -7,7 +7,7 @@
 //! surfaces) is split into single faces. Each covered texel is traced like a vertex in
 //! [`crate::bake`], smoothed 3×3 inside its chart, then dilated `margin` texels into the gutter.
 
-use crate::bake::{corner_normals, occlusion_par, AoParams, Occluders, WearParams};
+use crate::bake::{corner_normals, occlusion_par, set_of, AoParams, Occluders, WearParams};
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh, Texture};
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ pub struct TexBakeParams {
     pub size: u32,
     /// Texels each chart is dilated past its edge (charts are `2 * margin` apart).
     pub margin: u32,
-    /// `samples`, `dist`, `strength` are used; refinement fields are ignored.
+    /// Refinement fields are ignored.
     pub ao: AoParams,
     /// Edge-wear mask (`edge`, `cavity`, `samples`, `width`); `None` = no wear texture.
     pub wear: Option<WearParams>,
@@ -522,10 +522,12 @@ fn atlas(targets: &[PolyMesh], size: u32, margin: u32, stats: &mut TexBakeStats)
 
 /// Bake AO (and optionally edge wear) into a generated `uv2` atlas of `targets`. Writes every
 /// face's `uv2`, and on every material `occlusion_tex` (grey PNG) and `wear_tex`; a target with
-/// no material gets a default one. `occluders` cast occlusion but are not baked.
+/// no material gets a default one. `occluders` cast occlusion but are not baked; `sets` as in
+/// [`crate::bake::bake_ao`].
 pub fn bake_ao_tex(
     targets: &mut [PolyMesh],
     occluders: &[&PolyMesh],
+    sets: &[usize],
     params: &TexBakeParams,
 ) -> Result<TexBakeStats, String> {
     if !(16..=8192).contains(&params.size) {
@@ -560,11 +562,19 @@ pub fn bake_ao_tex(
     for t in &texels {
         owner[t.idx] = t.chart;
     }
-    let all: Vec<&PolyMesh> = targets.iter().chain(occluders.iter().copied()).collect();
-    let occ = Occluders::new(&all);
-    drop(all);
-    let jobs: Vec<(Vec3, Vec3)> = texels.iter().map(|t| (t.p, t.n)).collect();
-    let occl = occlusion_par(&occ, &jobs, ao.samples, ao.dist);
+    // Runs of texels of one set are traced together (all of them when nothing moves).
+    let trace = |see_through: bool, samples: u32, dist: f64| -> Vec<f32> {
+        let occ = Occluders::by_set(targets, occluders, sets, see_through);
+        let set = |t: &Texel| set_of(sets, t.mesh as usize);
+        texels
+            .chunk_by(|a, b| set(a) == set(b))
+            .flat_map(|run| {
+                let jobs: Vec<(Vec3, Vec3)> = run.iter().map(|t| (t.p, t.n)).collect();
+                occlusion_par(&occ[set(&run[0])], &jobs, samples, dist)
+            })
+            .collect()
+    };
+    let occl = trace(ao.see_through, ao.samples, ao.dist);
     let mut val = vec![1.0f32; side * side];
     for (t, o) in texels.iter().zip(&occl) {
         val[t.idx] = 1.0 - ao.strength * o.clamp(0.0, 1.0);
@@ -577,9 +587,9 @@ pub fn bake_ao_tex(
 
     let wear_png = params.wear.as_ref().map(|w| {
         let cav = if w.cavity > 0.0 && w.samples > 0 {
-            occlusion_par(&occ, &jobs, w.samples, w.cavity)
+            trace(false, w.samples, w.cavity)
         } else {
-            vec![0.0; jobs.len()]
+            vec![0.0; texels.len()]
         };
         let feats: Vec<_> = targets.iter().map(|m| feature_edges(m, w.edge)).collect();
         let mut val = vec![0.5f32; side * side];
@@ -915,7 +925,7 @@ mod tests {
     fn uv2_charts_do_not_overlap_and_cover_texels() {
         let mut meshes = two_boxes();
         let p = TexBakeParams { size: 128, ao: AoParams { samples: 8, ..Default::default() }, ..Default::default() };
-        let st = bake_ao_tex(&mut meshes, &[], &p).unwrap();
+        let st = bake_ao_tex(&mut meshes, &[], &[], &p).unwrap();
         assert_eq!(st.overlap, 0, "texels claimed twice");
         assert_eq!(st.charts, 12);
         // Every corner has uv2 inside the atlas.
@@ -966,7 +976,7 @@ mod tests {
         }
         let mut meshes = vec![m];
         let p = TexBakeParams { size: 64, wear: None, ao: AoParams { samples: 4, ..Default::default() }, ..Default::default() };
-        let st = bake_ao_tex(&mut meshes, &[], &p).unwrap();
+        let st = bake_ao_tex(&mut meshes, &[], &[], &p).unwrap();
         assert_eq!(st.split, 1);
         assert_eq!(st.overlap, 0);
         assert_eq!(st.charts, segs);
@@ -976,9 +986,9 @@ mod tests {
     fn ao_png_written_and_size_validated() {
         let mut meshes = two_boxes();
         let p = TexBakeParams { size: 128, ..Default::default() };
-        bake_ao_tex(&mut meshes, &[], &p).unwrap();
+        bake_ao_tex(&mut meshes, &[], &[], &p).unwrap();
         assert!(meshes[0].materials[0].occlusion_tex.as_ref().unwrap().data.len() > 100);
-        assert!(bake_ao_tex(&mut two_boxes(), &[], &TexBakeParams { size: 8, ..Default::default() }).is_err());
+        assert!(bake_ao_tex(&mut two_boxes(), &[], &[], &TexBakeParams { size: 8, ..Default::default() }).is_err());
     }
 
     fn quad(m: &mut PolyMesh, p: [Vec3; 4]) {

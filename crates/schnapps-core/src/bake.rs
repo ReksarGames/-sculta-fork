@@ -28,6 +28,8 @@ pub struct AoParams {
     pub tol: f32,
     /// Most triangles the refinement may add over all targets.
     pub budget: usize,
+    /// Faces of a see-through material (alpha below 1, or transmission) cast no occlusion.
+    pub see_through: bool,
 }
 
 impl Default for AoParams {
@@ -39,6 +41,7 @@ impl Default for AoParams {
             max_edge: 0.0,
             tol: 0.04,
             budget: 50_000,
+            see_through: false,
         }
     }
 }
@@ -85,11 +88,27 @@ pub(crate) struct Occluders {
 }
 
 impl Occluders {
-    pub(crate) fn new(meshes: &[&PolyMesh]) -> Self {
+    /// One set of occluders per number in `sets` (one entry a mesh, targets first; empty = all in
+    /// set 0): meshes of different sets move apart in a clip, so they do not shade each other.
+    pub(crate) fn by_set(targets: &[PolyMesh], others: &[&PolyMesh], sets: &[usize], see_through: bool) -> Vec<Self> {
+        let all: Vec<&PolyMesh> = targets.iter().chain(others.iter().copied()).collect();
+        (0..=sets.iter().copied().max().unwrap_or(0))
+            .map(|set| {
+                let own: Vec<&PolyMesh> = (0..all.len()).filter(|&i| set_of(sets, i) == set).map(|i| all[i]).collect();
+                Self::new(&own, see_through)
+            })
+            .collect()
+    }
+
+    fn new(meshes: &[&PolyMesh], see_through: bool) -> Self {
         let mut tris = Vec::new();
         let mut bb = Aabb::empty();
         for m in meshes {
             for fi in 0..m.faces.len() {
+                let mat = m.materials.get(usize::from(m.faces[fi].mat_id));
+                if see_through && mat.is_some_and(|m| m.color[3] < 1.0 || m.transmission > 0.0) {
+                    continue;
+                }
                 let fv = &m.faces[fi].verts;
                 for t in m.triangulate_face_corners(fi) {
                     let (a, b, c) = (m.verts[fv[t[0]]], m.verts[fv[t[1]]], m.verts[fv[t[2]]]);
@@ -194,6 +213,11 @@ impl Occluders {
         }
         (occ / samples as f64) as f32
     }
+}
+
+/// Set of mesh `i` in [`Occluders::by_set`].
+pub(crate) fn set_of(sets: &[usize], i: usize) -> usize {
+    sets.get(i).copied().unwrap_or(0)
 }
 
 fn radical_inverse(mut i: u32) -> f64 {
@@ -328,13 +352,15 @@ impl AoRefineStats {
 
 /// Multiply ray-traced AO into the RGB of each `targets` mesh (in linear light, so the GLB's
 /// linear `COLOR_0.rgb` is exactly `existing * ao`). `occluders` are extra world meshes that cast
-/// occlusion but are not written (e.g. instances). Targets occlude each other and themselves.
+/// occlusion but are not written (e.g. instances). Targets occlude each other and themselves, except
+/// across `sets`: a number per target, then per occluder (empty = all together).
 ///
 /// With `params.max_edge > 0` the targets are first refined (see [`AoParams::max_edge`]): `budget`
 /// is a cap, refinement stops as soon as the AO error is under `tol` everywhere.
 pub fn bake_ao(
     targets: &mut [PolyMesh],
     occluders: &[&PolyMesh],
+    sets: &[usize],
     params: &AoParams,
 ) -> Result<AoRefineStats, String> {
     if params.samples == 0 || params.samples > 4096 {
@@ -364,12 +390,10 @@ pub fn bake_ao(
             params.tol
         ));
     }
-    let all: Vec<&PolyMesh> = targets.iter().chain(occluders.iter().copied()).collect();
-    let occ = Occluders::new(&all);
-    drop(all);
+    let occ = Occluders::by_set(targets, occluders, sets, params.see_through);
     // Splitting keeps the surface itself, so the occluder BVH built above stays valid.
     let added = if params.max_edge > 0.0 {
-        refine_for_ao(targets, &occ, params)
+        refine_for_ao(targets, &occ, sets, params)
     } else {
         AoRefineStats {
             added: vec![0; targets.len()],
@@ -378,7 +402,8 @@ pub fn bake_ao(
     };
     let per_mesh: Vec<Vec<Vec<f32>>> = targets
         .iter()
-        .map(|m| corner_occlusion(&occ, m, params.samples, params.dist))
+        .enumerate()
+        .map(|(i, m)| corner_occlusion(&occ[set_of(sets, i)], m, params.samples, params.dist))
         .collect();
     for (m, rows) in targets.iter_mut().zip(per_mesh) {
         ensure_colors(m);
@@ -407,7 +432,7 @@ fn edge_key(a: usize, b: usize) -> (usize, usize) {
 
 /// Repeatedly split edges longer than `max_edge` where AO varies by more than `tol` (worst first),
 /// until none are left (converged), the triangle budget is spent or 16 rounds pass.
-fn refine_for_ao(targets: &mut [PolyMesh], occ: &Occluders, p: &AoParams) -> AoRefineStats {
+fn refine_for_ao(targets: &mut [PolyMesh], occ: &[Occluders], sets: &[usize], p: &AoParams) -> AoRefineStats {
     let before: Vec<usize> = targets.iter().map(tri_count).collect();
     let mut added = 0;
     let mut unfinished = None;
@@ -417,7 +442,7 @@ fn refine_for_ao(targets: &mut [PolyMesh], occ: &Occluders, p: &AoParams) -> AoR
         let mut cand: Vec<(f32, usize, (usize, usize))> = Vec::new();
         for (mi, m) in targets.iter().enumerate() {
             cand.extend(
-                edge_errors(occ, m, p, &mut cache[mi])
+                edge_errors(&occ[set_of(sets, mi)], m, p, &mut cache[mi])
                     .into_iter()
                     .filter(|&(_, e)| p.tol <= 0.0 || e > p.tol)
                     .map(|(k, e)| (e, mi, k)),
@@ -660,10 +685,12 @@ fn split_edges(m: &mut PolyMesh, keys: &[(usize, usize)]) {
 
 /// Write an edge-wear / cavity mask into the alpha of each `targets` corner color (`COLOR_0.a`):
 /// `0.5` on flat areas, toward `1` on convex edges and corners (topological convexity), toward `0`
-/// in concave edges and in short-range ray cavities between parts. RGB is kept (white when absent).
+/// in concave edges and in short-range ray cavities between parts of one set (see [`bake_ao`]).
+/// RGB is kept (white when absent).
 pub fn bake_wear(
     targets: &mut [PolyMesh],
     occluders: &[&PolyMesh],
+    sets: &[usize],
     params: &WearParams,
 ) -> Result<(), String> {
     if !params.edge.is_finite() || params.edge < 0.0 {
@@ -691,11 +718,11 @@ pub fn bake_wear(
         ));
     }
     let cav: Vec<Vec<Vec<f32>>> = if params.cavity > 0.0 && params.samples > 0 {
-        let all: Vec<&PolyMesh> = targets.iter().chain(occluders.iter().copied()).collect();
-        let occ = Occluders::new(&all);
+        let occ = Occluders::by_set(targets, occluders, sets, false);
         targets
             .iter()
-            .map(|m| corner_occlusion(&occ, m, params.samples, params.cavity))
+            .enumerate()
+            .map(|(i, m)| corner_occlusion(&occ[set_of(sets, i)], m, params.samples, params.cavity))
             .collect()
     } else {
         targets
@@ -808,7 +835,7 @@ mod tests {
         let mut parts = vec![floor, cube];
         bake_ao(
             &mut parts,
-            &[],
+            &[], &[],
             &AoParams {
                 samples: 64,
                 dist: 1.0,
@@ -847,7 +874,7 @@ mod tests {
         let mut again = vec![bx(4.0, 4.0, 0.1, -0.05), bx(1.0, 1.0, 1.0, 0.5)];
         bake_ao(
             &mut again,
-            &[],
+            &[], &[],
             &AoParams {
                 samples: 64,
                 dist: 1.0,
@@ -868,7 +895,7 @@ mod tests {
         let mut parts = vec![bx(1.0, 1.0, 1.0, 0.0)];
         bake_wear(
             &mut parts,
-            &[],
+            &[], &[],
             &WearParams {
                 cavity: 0.0,
                 width: 1.0,
@@ -889,7 +916,7 @@ mod tests {
         let mut parts = vec![block, plate];
         bake_wear(
             &mut parts,
-            &[],
+            &[], &[],
             &WearParams {
                 edge: 0.0,
                 cavity: 0.05,
@@ -912,7 +939,7 @@ mod tests {
         let mut parts = vec![bx(1.0, 1.0, 1.0, 0.0)];
         bake_wear(
             &mut parts,
-            &[],
+            &[], &[],
             &WearParams {
                 cavity: 0.0,
                 width: 0.05,
@@ -954,7 +981,7 @@ mod tests {
             budget: 3000,
             ..Default::default()
         };
-        let st = bake_ao(&mut parts, &[], &p).unwrap();
+        let st = bake_ao(&mut parts, &[], &[], &p).unwrap();
         let added = st.total();
         // Budget is a cap: this small scene converges (AO error under tol everywhere) well before it.
         assert_eq!(st.unfinished, None, "{st:?}");
@@ -1019,9 +1046,9 @@ mod tests {
             tol: 0.0,
             ..Default::default()
         };
-        let n = bake_ao(&mut a, &[], &q).unwrap().total();
+        let n = bake_ao(&mut a, &[], &[], &q).unwrap().total();
         let mut b = vec![bx(1.0, 1.0, 1.0, 0.0)];
-        assert_eq!(bake_ao(&mut b, &[], &q).unwrap().total(), n);
+        assert_eq!(bake_ao(&mut b, &[], &[], &q).unwrap().total(), n);
         assert_eq!(a[0].verts.len(), b[0].verts.len());
         assert!(a[0].faces.iter().all(|f| {
             let k = f.verts.len();
@@ -1032,7 +1059,7 @@ mod tests {
         let mut c = vec![bx(1.0, 1.0, 1.0, 0.0)];
         let st = bake_ao(
             &mut c,
-            &[],
+            &[], &[],
             &AoParams {
                 max_edge: 0.01,
                 tol: 0.0,
@@ -1047,7 +1074,7 @@ mod tests {
         assert!(u.budget_hit && u.edges_left > 0, "{u:?}");
         // Off by default: topology unchanged.
         let mut d = vec![bx(1.0, 1.0, 1.0, 0.0)];
-        assert_eq!(bake_ao(&mut d, &[], &AoParams::default()).unwrap().total(), 0);
+        assert_eq!(bake_ao(&mut d, &[], &[], &AoParams::default()).unwrap().total(), 0);
         assert_eq!(d[0].faces.len(), 6);
     }
 
@@ -1056,7 +1083,7 @@ mod tests {
         let mut parts = vec![bx(1.0, 1.0, 1.0, 0.0)];
         assert!(bake_ao(
             &mut parts,
-            &[],
+            &[], &[],
             &AoParams {
                 samples: 0,
                 ..Default::default()
@@ -1065,7 +1092,7 @@ mod tests {
         .is_err());
         assert!(bake_ao(
             &mut parts,
-            &[],
+            &[], &[],
             &AoParams {
                 dist: 0.0,
                 ..Default::default()
@@ -1074,7 +1101,7 @@ mod tests {
         .is_err());
         assert!(bake_wear(
             &mut parts,
-            &[],
+            &[], &[],
             &WearParams {
                 edge: -1.0,
                 ..Default::default()

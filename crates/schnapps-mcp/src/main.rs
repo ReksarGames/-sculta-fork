@@ -48,7 +48,7 @@ struct ExportOptions<'a> {
 }
 
 /// Renderer flags shared by `eval`/`export` PNG output (and passed through by `look`).
-const RENDER_ARGS: &[&str] = &["ortho", "highlight", "wire", "labels", "grid", "no_ref", "no_tex", "hide", "cols"];
+const RENDER_ARGS: &[&str] = &["ortho", "highlight", "wire", "labels", "grid", "no_ref", "no_tex", "hide", "colliders", "cols"];
 
 /// Schema entries for [`RENDER_ARGS`] plus `sheet`.
 fn render_arg_schema() -> serde_json::Map<String, Value> {
@@ -61,7 +61,8 @@ fn render_arg_schema() -> serde_json::Map<String, Value> {
     m.insert("grid".into(), b("Ground grid."));
     m.insert("no_ref".into(), b("Hide refimage() planes."));
     m.insert("no_tex".into(), b("Material colours only, no textures."));
-    m.insert("hide".into(), json!({ "type": ["string", "array"], "items": { "type": "string" }, "description": "Leave these parts out of the image (inverse of part/focus)." }));
+    m.insert("hide".into(), json!({ "type": ["string", "array"], "items": { "type": "string" }, "description": "Leave these parts out of the image (inverse of part/focus); * = any text." }));
+    m.insert("colliders".into(), b("Draw collider() nodes too."));
     m.insert("cols".into(), json!({ "type": "integer", "description": "Sheet tiles / views per row, 1..8 (default up to 3)." }));
     m.insert("sheet".into(), json!({ "type": ["string", "boolean"], "description": "Contact sheet: true = 34,front,left,right,back,top or a tile list \"34,left,front\" (also view=\"sheet\")." }));
     m
@@ -241,6 +242,7 @@ fn tools_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string", "description": "Check this script in a scratch scene (session scene unchanged)." },
+                    "strict": { "type": "boolean", "description": "For code: refuse what eval refuses (default true)." },
                     "ref": { "type": "string", "description": "Reference PNG (sheet)." },
                     "ref_crop": { "type": ["string", "array"], "items": {}, "description": "Crop box per view: \"x,y,w,h\", [x,y,w,h] or a list of them." },
                     "view": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Views to compare, one per crop (front|back|left|right|top|AZ,EL)." },
@@ -338,6 +340,7 @@ fn check_tool(scene: &mut Scene, args: &Value) -> Result<ToolOk, String> {
         match k.as_str() {
             _ if v.is_null() => {}
             "code" => code = Some(text(k, v)?),
+            "strict" => {}
             "out" => opts.out = Some(PathBuf::from(text(k, v)?)),
             "render" => render = Some(text(k, v)?),
             "hide" => opts.hide.extend(look_arg_text(v).split([',', ';']).map(str::trim).filter(|n| !n.is_empty()).map(String::from)),
@@ -369,6 +372,7 @@ fn check_tool(scene: &mut Scene, args: &Value) -> Result<ToolOk, String> {
     let res = match code {
         Some(src) => {
             let mut scratch = Scene::new();
+            scratch.strict_manifold = opt_bool(args, "strict")?.unwrap_or(true);
             scratch.set_fs_import_roots(scene.fs_import_roots().to_vec());
             scratch.allow_fs_import = scene.allow_fs_import;
             let obs = eval_script(&mut scratch, Dialect::Pipe, &src).map_err(|e| format!("ERR: {e}"))?;
@@ -730,12 +734,12 @@ fn export_paths(
 
 /// The argument names of each tool, as in `tools_schema()` (a test keeps the two equal).
 const TOOL_ARGUMENTS: &[(&str, &[&str])] = &[
-    ("eval", &["code", "cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "out", "part", "scene", "sheet", "size", "strict", "view", "wire", "zoom"]),
+    ("eval", &["code", "colliders", "cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "out", "part", "scene", "sheet", "size", "strict", "view", "wire", "zoom"]),
     ("inspect", &["lint", "part", "topic"]),
     ("tx", &["action", "tag"]),
-    ("export", &["cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "part", "path", "paths", "scene", "sheet", "size", "view", "wire", "zoom"]),
-    ("check", &["align", "budget", "calib", "code", "fill_holes", "hide", "out", "ref", "ref_crop", "render", "target_tris", "thresh", "view"]),
-    ("look", &["align", "anim", "calib", "code", "cols", "compare", "fill_holes", "focus", "grid", "hide", "highlight", "isolate", "labels", "no_ref", "no_tex", "ortho", "out", "part", "ref", "ref_crop", "save_calib", "sheet", "size", "thresh", "tile", "time", "view", "wire", "zoom"]),
+    ("export", &["colliders", "cols", "focus", "grid", "hide", "highlight", "labels", "no_ref", "no_tex", "ortho", "part", "path", "paths", "scene", "sheet", "size", "view", "wire", "zoom"]),
+    ("check", &["align", "budget", "calib", "code", "fill_holes", "hide", "out", "ref", "ref_crop", "render", "strict", "target_tris", "thresh", "view"]),
+    ("look", &["align", "anim", "calib", "code", "colliders", "cols", "compare", "fill_holes", "focus", "grid", "hide", "highlight", "isolate", "labels", "no_ref", "no_tex", "ortho", "out", "part", "ref", "ref_crop", "save_calib", "sheet", "size", "thresh", "tile", "time", "view", "wire", "zoom"]),
 ];
 
 /// Refuse an argument the tool does not declare, so a typo (`stirct`) or an option the tool
@@ -1449,7 +1453,7 @@ mod tests {
         assert!(r.is_error, "{}", r.text);
         assert_eq!(
             r.text,
-            "ERR: export: unknown argument 'camera' (valid: cols, focus, grid, hide, highlight, labels, no_ref, no_tex, ortho, part, path, paths, scene, sheet, size, view, wire, zoom)"
+            "ERR: export: unknown argument 'camera' (valid: colliders, cols, focus, grid, hide, highlight, labels, no_ref, no_tex, ortho, part, path, paths, scene, sheet, size, view, wire, zoom)"
         );
         assert!(!cam.exists());
 
@@ -1457,7 +1461,7 @@ mod tests {
         let r = handle_tool_call(&mut scene, "eval", &json!({ "code": "c = box(1, 1, 1)", "stirct": false }));
         assert_eq!(
             r.text,
-            "ERR: eval: unknown argument 'stirct' (valid: code, cols, focus, grid, hide, highlight, labels, no_ref, no_tex, ortho, out, part, scene, sheet, size, strict, view, wire, zoom)"
+            "ERR: eval: unknown argument 'stirct' (valid: code, colliders, cols, focus, grid, hide, highlight, labels, no_ref, no_tex, ortho, out, part, scene, sheet, size, strict, view, wire, zoom)"
         );
         assert_eq!(scene.part_names().len(), 1);
         let r = handle_tool_call(&mut scene, "inspect", &json!({ "lnit": true }));

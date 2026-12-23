@@ -161,6 +161,23 @@ fn pipe_deform_refines_only_faces_that_cross_the_axis() {
 }
 
 #[test]
+fn a_line_starting_with_a_sign_or_pipe_continues_the_expression() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "keys = [1,2]\n  # note\n\n  + [3]\nn = len(keys)\n  - 1\ndef f(x) = x\n  + 10\nk = f(1)\na = box(n,k,1)\n  | move(0,0,1)\n").unwrap();
+    let size = s.get_part("a").unwrap().aabb().size();
+    assert_eq!((size.x, size.y), (2.0, 11.0));
+    assert!(pipe_err("n = 1\n* 2").starts_with("line 2:"));
+}
+
+#[test]
+fn macros_may_compute_long_tables_but_not_run_away() {
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "def f(x) = x+1\ndef g(x) = f(f(f(f(x))))\na = [g(i) for i in range(500)]\nb = [g(i) for i in range(500)]").unwrap();
+    let e = pipe_err("def f(n) = f(n-1)+f(n-1) if n > 0 else 0\na = f(14)");
+    assert!(e.contains("total macro calls exceed limit"), "{e}");
+}
+
+#[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
     for (src, tok) in [
         ("a = box(1,1,1) box(2,2,2)", "identifier 'box'"),

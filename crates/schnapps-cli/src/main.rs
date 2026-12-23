@@ -37,6 +37,7 @@ const LOOK_BOOL_FLAGS: &[(&str, &str, &str)] = &[
     ("--wire", "wire", "true"),
     ("--wireframe", "wire", "true"),
     ("--labels", "labels", "true"),
+    ("--colliders", "colliders", "true"),
     ("--grid", "grid", "true"),
     ("--no-outline", "outline", "false"),
     ("--no-ao", "ao", "false"),
@@ -94,7 +95,7 @@ fn render_look(
     std::fs::write(out, img.to_png()).map_err(|e| err(format!("write {}: {e}", out.display())))
 }
 
-const LOOK_OPTIONS: &str = "[--az DEG --el DEG] [--ortho|--persp] [--target X,Y,Z] [--focus A,B] [--highlight A,B] [--sheet \"34,left,front,top,back\"] [--cols N] [--hide A,B] [--wire] [--labels] [--grid] [--no-outline] [--no-ao] [--no-tex] [--no-ref] [--no-scale] [--no-info] [--title TEXT]";
+const LOOK_OPTIONS: &str = "[--az DEG --el DEG] [--ortho|--persp] [--target X,Y,Z] [--focus A,B] [--highlight A,B] [--sheet \"34,left,front,top,back\"] [--cols N] [--hide \"A,B*\"] [--colliders] [--wire] [--labels] [--grid] [--no-outline] [--no-ao] [--no-tex] [--no-ref] [--no-scale] [--no-info] [--title TEXT]";
 const PREVIEW_OPTIONS: &str = "[--size PX] [--view quad|sheet|front|back|right|left|top|iso|34|AZ,EL] [--part NAME [--zoom F]]";
 
 fn command_usage(cmd: &str) -> Option<String> {

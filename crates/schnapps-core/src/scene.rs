@@ -1946,6 +1946,11 @@ impl Scene {
         clips
     }
 
+    /// True when `clip` moves `part`, itself or with what it hangs on.
+    pub fn clip_moves(&self, clip: &Animation, part: &str) -> bool {
+        clip.tracks.iter().any(|t| is_under(&self.node_path(part), &self.part_node_path(&t.part)))
+    }
+
     /// Box corners of the parts `keep` accepts at moments all along the clip, in the look
     /// renderer's axes: what one camera has to hold.
     pub(crate) fn clip_extent(&self, clip: &Animation, keep: impl Fn(&str) -> bool) -> Vec<Vec3> {
@@ -2177,19 +2182,19 @@ impl Scene {
         Ok(out)
     }
 
-    /// [`Scene::look_parts`] as the renderer sees them: without the `hide` parts (unknown names
-    /// are an error) and, in a Y-up scene, turned to Schnapps's Z-up so views match glTF/Godot.
-    pub fn view_parts(&self, hide: &[String]) -> Result<Vec<(String, Arc<PolyMesh>)>, SceneError> {
+    /// [`Scene::look_parts`] as the renderer sees them for `o` and the isolated part `only`: without
+    /// colliders and the `hide` parts (a mask that matches nothing is an error) and, in a Y-up scene, turned to Schnapps's Z-up so views match glTF/Godot.
+    pub fn view_parts(&self, o: &crate::render::look::RenderOptions, only: Option<&str>) -> Result<Vec<(String, Arc<PolyMesh>)>, SceneError> {
         let mut named = self.look_parts()?;
-        for h in hide {
-            if !named.iter().any(|(n, _)| n == h) {
+        for h in &o.hide {
+            if !named.iter().any(|(n, _)| crate::render::look::like(h, n)) {
                 let all: Vec<&str> = named.iter().map(|(n, _)| n.as_str()).collect();
                 return Err(SceneError::UnknownPart(h.clone(), all.join(", ")));
             }
         }
-        named.retain(|(n, _)| !hide.contains(n));
+        named.retain(|(n, _)| !o.hides(n, only));
         if named.is_empty() {
-            return Err(SceneError::OpFailed("hide: every part is hidden, nothing to draw".into()));
+            return Err(SceneError::OpFailed("hide: every part is hidden, nothing to draw (collider nodes show with colliders=true)".into()));
         }
         if self.export_settings.y_up {
             for (_, m) in &mut named {
@@ -2221,7 +2226,7 @@ impl Scene {
         only: Option<&str>,
     ) -> Result<crate::render::look::Image, SceneError> {
         use crate::render::look::{render_look, render_sheet, LookPart};
-        let mut named = self.view_parts(&o.hide)?;
+        let mut named = self.view_parts(o, only)?;
         if let Some(p) = only {
             if !named.iter().any(|(n, _)| n == p) {
                 let all: Vec<&str> = named.iter().map(|(n, _)| n.as_str()).collect();
@@ -2250,8 +2255,28 @@ impl Scene {
         self.occluders.keys().map(String::as_str).collect()
     }
 
+    /// Set of every mesh of a bake (`names`, then instances, then occluders): what the same nodes
+    /// carry in every clip stays together. Without clips all are in set 0; occluders never move.
+    fn bake_sets(&self, names: &[String]) -> Vec<usize> {
+        let movers: Vec<BTreeMap<String, Trs>> = self.animations.iter().map(|clip| self.motions(clip, 0.0)).collect();
+        let mut seen = vec![vec![None; movers.len()]];
+        let instances = self.instances.values().flatten().map(|i| i.group.clone().unwrap_or_default());
+        let paths = names.iter().map(|n| self.node_path(n)).chain(instances).chain(self.occluders.keys().map(|_| String::new()));
+        paths
+            .map(|path| {
+                let key: Vec<Option<&String>> =
+                    movers.iter().map(|own| own.keys().filter(|k| is_under(&path, k)).max_by_key(|k| k.len())).collect();
+                seen.iter().position(|k| *k == key).unwrap_or_else(|| {
+                    seen.push(key);
+                    seen.len() - 1
+                })
+            })
+            .collect()
+    }
+
     /// Bake scene-aware vertex colors into every named part: `ao` multiplies ray-traced AO into RGB,
     /// `wear` writes the edge-wear mask into alpha. Instances occlude but keep their own colors.
+    /// Parts that a clip moves apart do not shade each other.
     /// The surface is unchanged (AO refinement only splits edges in place), so certificates carry
     /// over; invariants are recounted for refined parts. Returns the baked part names and the AO
     /// refinement stats (same order; empty without `ao`).
@@ -2269,12 +2294,13 @@ impl Scene {
             self.instances.values().flatten().map(|i| i.trs.transform_mesh(&i.mesh)).collect();
         let inst_refs: Vec<&PolyMesh> =
             inst_meshes.iter().chain(self.occluders.values().map(|m| &**m)).collect();
+        let sets = self.bake_sets(&names);
         let mut added = crate::bake::AoRefineStats::default();
         if let Some(p) = ao {
-            added = crate::bake::bake_ao(&mut meshes, &inst_refs, p).map_err(SceneError::OpFailed)?;
+            added = crate::bake::bake_ao(&mut meshes, &inst_refs, &sets, p).map_err(SceneError::OpFailed)?;
         }
         if let Some(p) = wear {
-            crate::bake::bake_wear(&mut meshes, &inst_refs, p).map_err(SceneError::OpFailed)?;
+            crate::bake::bake_wear(&mut meshes, &inst_refs, &sets, p).map_err(SceneError::OpFailed)?;
         }
         for (name, mesh) in names.iter().zip(meshes) {
             let entry = Arc::clone(&self.parts[name]);
@@ -2355,7 +2381,7 @@ impl Scene {
             self.instances.values().flatten().map(|i| i.trs.transform_mesh(&i.mesh)).collect();
         let inst_refs: Vec<&PolyMesh> =
             inst_meshes.iter().chain(self.occluders.values().map(|m| &**m)).collect();
-        let stats = crate::texbake::bake_ao_tex(&mut meshes, &inst_refs, params)
+        let stats = crate::texbake::bake_ao_tex(&mut meshes, &inst_refs, &self.bake_sets(&names), params)
             .map_err(SceneError::OpFailed)?;
         for (name, mesh) in names.iter().zip(meshes) {
             let entry = Arc::clone(&self.parts[name]);
@@ -2576,6 +2602,11 @@ impl Scene {
         Ok(())
     }
 
+    /// Copies of the instance set `name`; empty when there is no such set.
+    pub fn inst_copies(&self, name: &str) -> &[SceneInstance] {
+        self.instances.get(name).map_or(&[], Vec::as_slice)
+    }
+
     /// Look up the hierarchical group path assigned to a named part, if any.
     pub fn part_group(&self, name: &str) -> Option<&str> {
         self.part_groups.get(name).map(String::as_str)
@@ -2616,6 +2647,9 @@ impl Scene {
             let s = Self::group_path(&g);
             if s.is_empty() {
                 None
+            } else if self.parts.contains_key(&s) && !self.has_children_under(&s) {
+                // No such group, but a part: hang the copies on its node, wherever that is.
+                Some(self.part_node_path(&s))
             } else {
                 Some(s)
             }
