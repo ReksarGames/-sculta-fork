@@ -2,7 +2,7 @@
 
 A quick look at what works today, what's up next, and where to jump in. See [`CONTRIBUTING.md`](CONTRIBUTING.md) to get started.
 
-## Works Today (`v0.4.7`)
+## Works Today (`v0.5.0`)
 
 - **Watertight pure-Rust mesh kernel:** booleans (with multi-hole batching), bevels, shell, crease-aware Catmull-Clark `subsurf`, voxel `remesh`, QEM `decimate`, `pipe`, `loft`, `sweep`, `thread`, `text3d`, and linear/radial patterns.
 - **`Schnapps-Pipe` & strict safety:** semantic selectors, relational placement (`on`, `align`), `clearance()` / `section()` queries, transactional rollback, strict-by-default manifold checks, and GBNF grammar.
@@ -18,7 +18,7 @@ A quick look at what works today, what's up next, and where to jump in. See [`CO
 | **3D Printing (`schnapps-print` Tier 2/3)** | Tier 1 shipped (`crates/schnapps-print`); next: SLA suction-cup/hollowing, 2D plate nesting, auto-split dovetails, PIP hinges/joints, `@schnapps/print` WASM, optional slicer CLI & LAN dispatch | [`contribute/schnapps-print.md`](contribute/schnapps-print.md) | [Milestone #2](https://github.com/wrong-nebula/sculta/milestone/2) |
 | **Unreal Engine (`schnapps-ue`)** | Opt-in crate: `UCX_`/`UBX_` collision hulls, lightmap UV2, auto-LODs, pure-Rust `.usda` (OpenUSD) | [`contribute/schnapps-ue.md`](contribute/schnapps-ue.md) | [Milestone #3](https://github.com/wrong-nebula/sculta/milestone/3) |
 
-*Later / Deferred:* Curvature-aligned quad retopology (`schnapps-retopo`) — feasibility note in [`contribute/retopo.md`](contribute/retopo.md).
+*Cross-Engine Retopology:* Curvature-aligned & loop-simple quad retopology lives in [`Hullyeah`](https://github.com/wrong-nebula/hullyeah) (`quadrify(retopo=true, all_quads=true)`), fed by Schnapps's `.glb` analytic-surface & quad-pair `extras` handshake — see [`contribute/retopo.md`](contribute/retopo.md).
 
 ## Separate Companion Apps (Out of Core Scope)
 

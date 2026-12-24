@@ -11,7 +11,10 @@ use schnapps_core::selector::FaceSelector;
 use schnapps_core::{MeshInvariants, Scene};
 
 fn parse_glb_json(glb: &[u8]) -> serde_json::Value {
-    assert!(glb.len() >= 20 && &glb[0..4] == b"glTF", "invalid GLB header");
+    assert!(
+        glb.len() >= 20 && &glb[0..4] == b"glTF",
+        "invalid GLB header"
+    );
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let json_bytes = &glb[20..20 + json_len];
     serde_json::from_slice(json_bytes).expect("valid GLB JSON chunk")
@@ -80,7 +83,10 @@ fn vcolor_height_gradient_and_glb_color0_roundtrip() {
 
     // Roundtrip through GLB importer preserves Face::colors accurately.
     let imported = read_glb_bytes_with_opts(&glb, Some(true)).expect("read_glb_bytes");
-    assert!(imported.faces.iter().all(|f| f.colors.len() == f.verts.len()));
+    assert!(imported
+        .faces
+        .iter()
+        .all(|f| f.colors.len() == f.verts.len()));
     let mut rt_low = false;
     let mut rt_high = false;
     for f in &imported.faces {
@@ -129,7 +135,10 @@ fn vcolor_toon_steps_and_ao_directional_shading() {
         }
     }
     assert!(top_r > 0.85, "sunlit top should stay bright, got {top_r}");
-    assert!(bot_r < 0.25, "shadowed + AO underside should darken, got {bot_r}");
+    assert!(
+        bot_r < 0.25,
+        "shadowed + AO underside should darken, got {bot_r}"
+    );
 }
 
 #[test]
@@ -206,8 +215,16 @@ const HIGH: [f32; 4] = [0.1, 0.3, 0.9, 1.0];
 fn painted_sphere(at: Vec3) -> PolyMesh {
     let mut sphere = make_sphere(1.0, 32, 16, 1);
     sphere.translate(at);
-    op_vcolor(&sphere, &VColorParams { low: Some(LOW), high: Some(HIGH), axis: 2, ..Default::default() })
-        .expect("gradient vcolor")
+    op_vcolor(
+        &sphere,
+        &VColorParams {
+            low: Some(LOW),
+            high: Some(HIGH),
+            axis: 2,
+            ..Default::default()
+        },
+    )
+    .expect("gradient vcolor")
 }
 
 /// The color `painted_sphere(at)` gives height `z`: linear, so interpolation reproduces it exactly.
@@ -223,7 +240,11 @@ fn check_gradient(m: &PolyMesh, at: Vec3, tool_tag: &str, tol: f32) -> (usize, u
     for f in &m.faces {
         let from_tool = f.tags.iter().any(|t| t.as_str() == tool_tag);
         if f.colors.is_empty() {
-            assert!(from_tool, "a face of the painted part lost its colors: tags {:?}", f.tags);
+            assert!(
+                from_tool,
+                "a face of the painted part lost its colors: tags {:?}",
+                f.tags
+            );
             plain += 1;
             continue;
         }
@@ -231,8 +252,14 @@ fn check_gradient(m: &PolyMesh, at: Vec3, tool_tag: &str, tol: f32) -> (usize, u
         assert_eq!(f.colors.len(), f.verts.len());
         for (&vi, c) in f.verts.iter().zip(&f.colors) {
             let want = gradient_at(m.verts[vi].z, at);
-            let err = (0..4).map(|k| (c[k] - want[k]).abs()).fold(0.0f32, f32::max);
-            assert!(err <= tol, "corner at {:?}: {c:?}, gradient gives {want:?}", m.verts[vi]);
+            let err = (0..4)
+                .map(|k| (c[k] - want[k]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                err <= tol,
+                "corner at {:?}: {c:?}, gradient gives {want:?}",
+                m.verts[vi]
+            );
         }
         colored += 1;
     }
@@ -249,7 +276,10 @@ fn booleans_keep_and_interpolate_vertex_colors() {
     for op in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
         let res = boolean_op(&painted, &tool, op, Some("box"), 3).expect("boolean");
         let (colored, plain) = check_gradient(&res, at, "bool:box", 1e-4);
-        assert!(colored > 0 && plain > 0, "{op:?}: {colored} colored, {plain} plain faces");
+        assert!(
+            colored > 0 && plain > 0,
+            "{op:?}: {colored} colored, {plain} plain faces"
+        );
     }
 }
 
@@ -257,8 +287,14 @@ fn booleans_keep_and_interpolate_vertex_colors() {
 fn box_booleans_interpolate_split_faces_and_inserted_edge_corners() {
     let painted = op_vcolor(
         &make_box(2.0, 2.0, 2.0, 1),
-        &VColorParams { low: Some(LOW), high: Some(HIGH), axis: 2, ..Default::default() },
-    ).expect("gradient vcolor");
+        &VColorParams {
+            low: Some(LOW),
+            high: Some(HIGH),
+            axis: 2,
+            ..Default::default()
+        },
+    )
+    .expect("gradient vcolor");
     let mut tool = make_box(1.0, 1.0, 1.0, 2);
     tool.translate(Vec3::new(1.0, 0.0, 0.0));
     for op in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
@@ -266,7 +302,10 @@ fn box_booleans_interpolate_split_faces_and_inserted_edge_corners() {
         let (colored, plain) = check_gradient(&out, Vec3::ZERO, "bool:box", 1e-6);
         assert!(colored > 0 && plain > 0);
         if op != BoolOp::Intersect {
-            assert!(out.faces.iter().any(|f| f.colors.len() > 4), "expected extra edge corners");
+            assert!(
+                out.faces.iter().any(|f| f.colors.len() > 4),
+                "expected extra edge corners"
+            );
         }
     }
 }
@@ -274,11 +313,21 @@ fn box_booleans_interpolate_split_faces_and_inserted_edge_corners() {
 #[test]
 fn a_painted_tool_keeps_its_own_colors_through_a_boolean() {
     let (at_a, at_b) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.2));
-    let res = boolean_op(&painted_sphere(at_a), &painted_sphere(at_b), BoolOp::Union, Some("top"), 3)
-        .expect("union");
+    let res = boolean_op(
+        &painted_sphere(at_a),
+        &painted_sphere(at_b),
+        BoolOp::Union,
+        Some("top"),
+        3,
+    )
+    .expect("union");
     let (mut from_a, mut from_b) = (0, 0);
     for f in &res.faces {
-        assert_eq!(f.colors.len(), f.verts.len(), "every face of two painted parts keeps colors");
+        assert_eq!(
+            f.colors.len(),
+            f.verts.len(),
+            "every face of two painted parts keeps colors"
+        );
         let at = if f.tags.iter().any(|t| t.as_str() == "bool:top") {
             from_b += 1;
             at_b
@@ -288,7 +337,10 @@ fn a_painted_tool_keeps_its_own_colors_through_a_boolean() {
         };
         for (&vi, c) in f.verts.iter().zip(&f.colors) {
             let want = gradient_at(res.verts[vi].z, at);
-            assert!((0..4).all(|k| (c[k] - want[k]).abs() <= 1e-4), "{c:?} vs {want:?}");
+            assert!(
+                (0..4).all(|k| (c[k] - want[k]).abs() <= 1e-4),
+                "{c:?} vs {want:?}"
+            );
         }
     }
     assert!(from_a > 0 && from_b > 0);
@@ -299,24 +351,53 @@ fn coplanar_faces_of_two_painted_parts_keep_their_own_colors() {
     // Two slabs side by side, painted red and blue: the union's top, bottom, front and back are
     // each one plane made of faces from both. Cleanup must not stretch a red face over the blue side.
     let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
-    let paint = |m: &PolyMesh, c| op_vcolor(m, &VColorParams { color: Some(c), ..Default::default() }).expect("vcolor");
+    let paint = |m: &PolyMesh, c| {
+        op_vcolor(
+            m,
+            &VColorParams {
+                color: Some(c),
+                ..Default::default()
+            },
+        )
+        .expect("vcolor")
+    };
     let a = paint(&make_box(2.0, 2.0, 1.0, 1), red);
     let mut b = make_box(2.0, 2.0, 1.0, 2);
     b.translate(Vec3::new(2.0, 0.0, 0.0));
     let b = paint(&b, blue);
     let res = boolean_op(&a, &b, BoolOp::Union, Some("b"), 3).expect("union");
-    let inside = |p: Vec3, c: Vec3| (p.x - c.x).abs() <= 1.0 + 1e-9 && (p.y - c.y).abs() <= 1.0 + 1e-9;
+    let inside =
+        |p: Vec3, c: Vec3| (p.x - c.x).abs() <= 1.0 + 1e-9 && (p.y - c.y).abs() <= 1.0 + 1e-9;
     let mut top = [false; 2];
     for f in &res.faces {
-        assert_eq!(f.colors.len(), f.verts.len(), "every face of two painted parts keeps colors");
+        assert_eq!(
+            f.colors.len(),
+            f.verts.len(),
+            "every face of two painted parts keeps colors"
+        );
         let is_red = f.colors.iter().all(|c| *c == red);
-        assert!(is_red || f.colors.iter().all(|c| *c == blue), "a face mixes the two colors: {:?}", f.colors);
-        let center = if is_red { Vec3::new(0.0, 0.0, 0.0) } else { Vec3::new(2.0, 0.0, 0.0) };
+        assert!(
+            is_red || f.colors.iter().all(|c| *c == blue),
+            "a face mixes the two colors: {:?}",
+            f.colors
+        );
+        let center = if is_red {
+            Vec3::new(0.0, 0.0, 0.0)
+        } else {
+            Vec3::new(2.0, 0.0, 0.0)
+        };
         for &vi in &f.verts {
             let p = res.verts[vi];
-            assert!(inside(p, center), "a {} face reaches {p:?}, outside its own part", if is_red { "red" } else { "blue" });
+            assert!(
+                inside(p, center),
+                "a {} face reaches {p:?}, outside its own part",
+                if is_red { "red" } else { "blue" }
+            );
         }
-        if f.verts.iter().all(|&vi| (res.verts[vi].z - 0.5).abs() < 1e-9) {
+        if f.verts
+            .iter()
+            .all(|&vi| (res.verts[vi].z - 0.5).abs() < 1e-9)
+        {
             top[usize::from(is_red)] = true;
         }
     }
@@ -348,11 +429,46 @@ fn decimate_keeps_vertex_colors() {
 #[test]
 fn vcolor_validation_errors() {
     let cube = make_box(1.0, 1.0, 1.0, 1);
-    assert!(op_vcolor(&cube, &VColorParams { axis: 3, ..Default::default() }).is_err());
-    assert!(op_vcolor(&cube, &VColorParams { steps: 1, ..Default::default() }).is_err());
-    assert!(op_vcolor(&cube, &VColorParams { ambient: 1.5, ..Default::default() }).is_err());
-    assert!(op_vcolor(&cube, &VColorParams { ao: -0.1, ..Default::default() }).is_err());
-    assert!(op_vcolor(&cube, &VColorParams { sun: Some(Vec3::ZERO), ..Default::default() }).is_err());
+    assert!(op_vcolor(
+        &cube,
+        &VColorParams {
+            axis: 3,
+            ..Default::default()
+        }
+    )
+    .is_err());
+    assert!(op_vcolor(
+        &cube,
+        &VColorParams {
+            steps: 1,
+            ..Default::default()
+        }
+    )
+    .is_err());
+    assert!(op_vcolor(
+        &cube,
+        &VColorParams {
+            ambient: 1.5,
+            ..Default::default()
+        }
+    )
+    .is_err());
+    assert!(op_vcolor(
+        &cube,
+        &VColorParams {
+            ao: -0.1,
+            ..Default::default()
+        }
+    )
+    .is_err());
+    assert!(op_vcolor(
+        &cube,
+        &VColorParams {
+            sun: Some(Vec3::ZERO),
+            ..Default::default()
+        }
+    )
+    .is_err());
 }
 
 #[test]
@@ -361,15 +477,36 @@ fn vcolor_masks_paint_noise_near_and_cavity() {
     let (a, b) = ([0.2, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0]);
     let sphere = make_sphere(0.2, 32, 16, 1);
     // Noise: two colours give a deterministic spread between them.
-    let p = VColorParams { by: Some(VcBy::Noise { scale: 0.05, seed: 2 }), colors: vec![a, b], range: (0.3, 0.7), ..Default::default() };
+    let p = VColorParams {
+        by: Some(VcBy::Noise {
+            scale: 0.05,
+            seed: 2,
+        }),
+        colors: vec![a, b],
+        range: (0.3, 0.7),
+        ..Default::default()
+    };
     let n1 = op_vcolor(&sphere, &p).unwrap();
-    assert_eq!(n1.faces[7].colors, op_vcolor(&sphere, &p).unwrap().faces[7].colors);
-    let greens: Vec<f32> = n1.faces.iter().flat_map(|f| f.colors.iter().map(|c| c[1])).collect();
-    let (lo, hi) = greens.iter().fold((1f32, 0f32), |(l, h), &g| (l.min(g), h.max(g)));
+    assert_eq!(
+        n1.faces[7].colors,
+        op_vcolor(&sphere, &p).unwrap().faces[7].colors
+    );
+    let greens: Vec<f32> = n1
+        .faces
+        .iter()
+        .flat_map(|f| f.colors.iter().map(|c| c[1]))
+        .collect();
+    let (lo, hi) = greens
+        .iter()
+        .fold((1f32, 0f32), |(l, h), &g| (l.min(g), h.max(g)));
     assert!(lo < 0.2 && hi > 0.8, "noise spread {lo}..{hi}");
     // Near: one colour blends over the existing paint, full at `at`, untouched beyond r.
     let top = Vec3::new(0.0, 0.0, 0.2);
-    let p = VColorParams { by: Some(VcBy::Near { at: top, r: 0.1 }), colors: vec![b], ..Default::default() };
+    let p = VColorParams {
+        by: Some(VcBy::Near { at: top, r: 0.1 }),
+        colors: vec![b],
+        ..Default::default()
+    };
     let n2 = op_vcolor(&n1, &p).unwrap();
     for (fi, f) in n2.faces.iter().enumerate() {
         for (ci, &v) in f.verts.iter().enumerate() {
@@ -383,14 +520,140 @@ fn vcolor_masks_paint_noise_near_and_cavity() {
     }
     // Cavity: a dimple pressed into the sphere is painted, the convex rest is not.
     let mut dimpled = sphere.clone();
-    let pit = (0..dimpled.verts.len()).max_by(|&x, &y| dimpled.verts[x].x.total_cmp(&dimpled.verts[y].x)).unwrap();
+    let pit = (0..dimpled.verts.len())
+        .max_by(|&x, &y| dimpled.verts[x].x.total_cmp(&dimpled.verts[y].x))
+        .unwrap();
     dimpled.verts[pit] = dimpled.verts[pit] * 0.8;
-    let p = VColorParams { by: Some(VcBy::Cavity), colors: vec![a, b], range: (0.5, 0.7), ..Default::default() };
+    let p = VColorParams {
+        by: Some(VcBy::Cavity),
+        colors: vec![a, b],
+        range: (0.5, 0.7),
+        ..Default::default()
+    };
     let c = op_vcolor(&dimpled, &p).unwrap();
-    let corner = |v: usize| c.faces.iter().find_map(|f| f.verts.iter().position(|&x| x == v).map(|i| f.colors[i])).unwrap();
+    let corner = |v: usize| {
+        c.faces
+            .iter()
+            .find_map(|f| f.verts.iter().position(|&x| x == v).map(|i| f.colors[i]))
+            .unwrap()
+    };
     assert!(corner(pit)[1] > 0.3, "dimple {:?}", corner(pit));
-    let far = (0..c.verts.len()).min_by(|&x, &y| c.verts[x].x.total_cmp(&c.verts[y].x)).unwrap();
+    let far = (0..c.verts.len())
+        .min_by(|&x, &y| c.verts[x].x.total_cmp(&c.verts[y].x))
+        .unwrap();
     assert!(corner(far)[1] < 0.1, "convex {:?}", corner(far));
     // A mask without colours is refused.
-    assert!(op_vcolor(&sphere, &VColorParams { by: Some(VcBy::Cavity), ..Default::default() }).is_err());
+    assert!(op_vcolor(
+        &sphere,
+        &VColorParams {
+            by: Some(VcBy::Cavity),
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+
+
+#[test]
+fn translucent_vcolor_emits_alpha_mode_blend_in_part_and_scene_glb() {
+    // 1. No explicit material: must synthesize a BLEND material so glTF viewers honor vertex alpha.
+    let no_mat = op_vcolor(
+        &make_box(1.0, 1.0, 1.0, 1),
+        &VColorParams {
+            color: Some([0.2, 0.6, 1.0, 0.25]),
+            ..Default::default()
+        },
+    )
+    .expect("translucent vcolor without material");
+    let glb_no_mat = write_glb_bytes(&no_mat, true).expect("export glb");
+    let doc_no_mat = parse_glb_json(&glb_no_mat);
+    let prim_no_mat = &doc_no_mat["meshes"][0]["primitives"][0];
+    let mat_idx = prim_no_mat["material"]
+        .as_u64()
+        .expect("translucent vcolor primitive must reference a material")
+        as usize;
+    assert_eq!(
+        doc_no_mat["materials"][mat_idx]["alphaMode"].as_str(),
+        Some("BLEND")
+    );
+
+    // 2. Explicit opaque material + translucent vcolor: material must also get alphaMode = BLEND.
+    let mut with_opaque_mat = make_box(1.0, 1.0, 1.0, 2);
+    with_opaque_mat
+        .materials
+        .push(schnapps_core::mesh::Material {
+            name: "white".into(),
+            color: [1.0, 1.0, 1.0, 1.0],
+            ..Default::default()
+        });
+    let with_opaque_mat = op_vcolor(
+        &with_opaque_mat,
+        &VColorParams {
+            color: Some([0.2, 0.6, 1.0, 0.25]),
+            ..Default::default()
+        },
+    )
+    .expect("translucent vcolor with opaque material");
+    let glb_with_mat = write_glb_bytes(&with_opaque_mat, true).expect("export glb");
+    let doc_with_mat = parse_glb_json(&glb_with_mat);
+    let mat_idx = doc_with_mat["meshes"][0]["primitives"][0]["material"]
+        .as_u64()
+        .expect("material index") as usize;
+    assert_eq!(
+        doc_with_mat["materials"][mat_idx]["alphaMode"].as_str(),
+        Some("BLEND")
+    );
+
+    // 3. Opaque vcolor must NOT emit BLEND or synthesize a material.
+    let opaque_vcol = op_vcolor(
+        &make_box(1.0, 1.0, 1.0, 3),
+        &VColorParams {
+            color: Some([0.2, 0.6, 1.0, 1.0]),
+            ..Default::default()
+        },
+    )
+    .expect("opaque vcolor");
+    let doc_opaque = parse_glb_json(&write_glb_bytes(&opaque_vcol, true).expect("export opaque"));
+    assert!(doc_opaque["meshes"][0]["primitives"][0]["material"].is_null());
+    assert!(doc_opaque["materials"].is_null());
+
+    // 4. Multi-part scene GLB: translucent vcolor parts (with and without mat) get BLEND, while
+    //    an opaque part sharing the same white material stays OPAQUE (no alphaMode).
+    let mut scene = Scene::new();
+    let mut plain_white = make_box(1.0, 1.0, 1.0, 4);
+    plain_white.materials.push(schnapps_core::mesh::Material {
+        name: "white".into(),
+        color: [1.0, 1.0, 1.0, 1.0],
+        ..Default::default()
+    });
+    scene
+        .set_part("no_mat_blend", no_mat)
+        .expect("set no_mat_blend");
+    scene
+        .set_part("mat_blend", with_opaque_mat)
+        .expect("set mat_blend");
+    scene
+        .set_part("mat_opaque", plain_white)
+        .expect("set mat_opaque");
+
+    let scene_doc = parse_glb_json(&scene.export_scene_glb_bytes(true).expect("scene glb"));
+    let mats = scene_doc["materials"].as_array().expect("scene materials");
+    let mut seen = std::collections::HashMap::new();
+    for m in scene_doc["meshes"].as_array().expect("scene meshes") {
+        let name = m["name"].as_str().expect("mesh name");
+        let mi = m["primitives"][0]["material"].as_u64().expect("mat idx") as usize;
+        seen.insert(
+            name.to_string(),
+            mats[mi]["alphaMode"].as_str().map(str::to_string),
+        );
+    }
+    assert_eq!(
+        seen.get("no_mat_blend").and_then(|v| v.as_deref()),
+        Some("BLEND")
+    );
+    assert_eq!(
+        seen.get("mat_blend").and_then(|v| v.as_deref()),
+        Some("BLEND")
+    );
+    assert_eq!(seen.get("mat_opaque").and_then(|v| v.as_deref()), None);
 }

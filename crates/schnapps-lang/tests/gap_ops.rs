@@ -140,3 +140,16 @@ fn bevel_end_on_collinear_split_is_not_reported_as_clamp() {
     let top_min_y = m.verts.iter().filter(|v| v.z > 1.0 - 1e-9 && v.x < 0.5).map(|v| v.y).fold(f64::MAX, f64::min);
     assert!((top_min_y - 0.05).abs() < 1e-9, "full width on the selected edge: {top_min_y}");
 }
+
+#[test]
+fn a_boolean_keeps_the_outline_of_a_coarse_cocircular_plate() {
+    // All eight corners of this chamfered plate lie on one circle, but it is not a cylinder:
+    // a bolt on its corner or a cut into it must not round the outline.
+    let s = run("o = [(-0.75,-1),(0.75,-1),(1,-0.75),(1,0.75),(0.75,1),(-0.75,1),(-1,0.75),(-1,-0.75)]\n\
+         a = extrude2d(o,0,0.2) | add(cyl(0.04,0.02,segs=8) | move(-0.89,-0.85,0.205))\n\
+         c = extrude2d(o,0,0.2) | cut(cyl(0.04,0.1,segs=8) | move(-0.89,-0.85,0.205))");
+    for n in ["a", "c"] {
+        let size = s.get_part(n).unwrap().aabb().size();
+        assert!((size.x - 2.0).abs() < 1e-9 && (size.y - 2.0).abs() < 1e-9, "{n}: {size:?}");
+    }
+}

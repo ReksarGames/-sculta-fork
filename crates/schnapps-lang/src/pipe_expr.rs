@@ -1,7 +1,6 @@
 //! Expression and list-comprehension helpers for `Schnapps-Pipe`.
 
 use crate::pipeline::Val;
-use std::collections::HashMap;
 
 /// Normalizes `-0.0` to `0.0` so zero never prints or exports as `-0`.
 pub(crate) fn no_negative_zero(v: f64) -> f64 {
@@ -53,11 +52,11 @@ fn whole_int(v: f64, ctx: &str) -> Result<i64, String> {
 /// Parses and expands `range(stop)` / `range(start, stop[, step])` for list comprehensions.
 pub(crate) fn expand_range(
     pos: Vec<Val>,
-    kw: HashMap<String, Val>,
+    has_kw: bool,
     max_iters: usize,
     ctx: &str,
 ) -> Result<Vec<Val>, String> {
-    if !kw.is_empty() {
+    if has_kw {
         return Err(format!("{ctx}: range() accepts positional arguments only"));
     }
     let (start, stop, step) = match pos.len() {
@@ -106,6 +105,7 @@ pub(crate) fn expand_range(
 pub(crate) fn expect_comp_list(val: Val, max_iters: usize, ctx: &str) -> Result<Vec<Val>, String> {
     let items = match val {
         Val::List(items) => items,
+        Val::Num3([a, b, c]) => vec![Val::Num(a), Val::Num(b), Val::Num(c)],
         Val::Num(n) => {
             return Err(format!(
                 "{ctx}: expected 'range(...)' or list after 'in', got number '{n}'"
@@ -126,11 +126,20 @@ pub(crate) fn expect_comp_list(val: Val, max_iters: usize, ctx: &str) -> Result<
                 "{ctx}: expected 'range(...)' or list after 'in', got a mesh"
             ));
         }
-        Val::Anim(_) => return Err(format!("{ctx}: expected 'range(...)' or list after 'in', got an animation")),
+        Val::Anim(_) => {
+            return Err(format!(
+                "{ctx}: expected 'range(...)' or list after 'in', got an animation"
+            ))
+        }
+        Val::Lambda(_) => {
+            return Err(format!(
+                "{ctx}: expected 'range(...)' or list after 'in', got a function"
+            ));
+        }
     };
     if items.len() > max_iters {
         return Err(format!(
-            "{ctx}: list length ({}) exceeds limit ({max_iters})",
+            "{ctx}: list length ({}) exceeds limit ({max_iters}). Split the list into chunks of {max_iters} or fewer",
             items.len()
         ));
     }
@@ -151,6 +160,8 @@ pub(crate) fn unpack_comp_item(
     match item {
         Val::List(values) if values.len() == want => Ok(values),
         Val::List(values) => Err(format!("{at} has {} values, expected {want}", values.len())),
+        Val::Num3([a, b, c]) if want == 3 => Ok(vec![Val::Num(a), Val::Num(b), Val::Num(c)]),
+        Val::Num3(_) => Err(format!("{at} has 3 values, expected {want}")),
         Val::Num(n) => Err(format!("{at} is number '{n}', expected {want} {unit}")),
         Val::Bool(b) => Err(format!("{at} is bool '{b}', expected {want} {unit}")),
         Val::Str(s) | Val::BareAxis(s) => {
@@ -158,67 +169,8 @@ pub(crate) fn unpack_comp_item(
         }
         Val::Mesh(_) => Err(format!("{at} is a mesh, expected {want} {unit}")),
         Val::Anim(_) => Err(format!("{at} is an animation, expected {want} {unit}")),
+        Val::Lambda(_) => Err(format!("{at} is a function, expected {want} {unit}")),
     }
-}
-
-/// `xs[i]` on a list or tuple; negative `i` counts from the end as in Python.
-pub(crate) fn index_val(v: Val, idx: Val, ctx: &str) -> Result<Val, String> {
-    let i = idx.as_num(ctx)?;
-    if !i.is_finite() || i.fract() != 0.0 {
-        return Err(format!("{ctx}: index must be a whole number (got {i})"));
-    }
-    match v {
-        Val::List(mut items) => {
-            let n = items.len() as f64;
-            let k = if i < 0.0 { i + n } else { i };
-            if k < 0.0 || k >= n {
-                return Err(format!("{ctx}: index {i} out of range for list of length {n}"));
-            }
-            Ok(items.swap_remove(k as usize))
-        }
-        Val::Num(n) => Err(format!("{ctx}: number '{n}' is not indexable (only lists and tuples are)")),
-        Val::Bool(b) => Err(format!("{ctx}: bool '{b}' is not indexable (only lists and tuples are)")),
-        Val::Str(s) | Val::BareAxis(s) => Err(format!("{ctx}: string \"{s}\" is not indexable (only lists and tuples are)")),
-        Val::Mesh(_) => Err(format!("{ctx}: a mesh is not indexable (only lists and tuples are)")),
-        Val::Anim(_) => Err(format!("{ctx}: an animation is not indexable (only lists and tuples are)")),
-    }
-}
-
-/// Python slice `v[start:stop:step]` of a list: negative indices count from the end, out-of-range
-/// bounds clamp, a negative step walks backwards.
-pub(crate) fn slice_val(v: Val, parts: [Option<Val>; 3], ctx: &str) -> Result<Val, String> {
-    let items = match v {
-        Val::List(items) => items,
-        other => return index_val(other, Val::Num(0.0), ctx), // always the "not indexable" error
-    };
-    let mut ix = [None; 3];
-    for (slot, p) in ix.iter_mut().zip(parts) {
-        if let Some(p) = p {
-            let i = p.as_num(ctx)?;
-            if !i.is_finite() || i.fract() != 0.0 {
-                return Err(format!("{ctx}: slice bounds must be whole numbers (got {i})"));
-            }
-            *slot = Some(i as i64);
-        }
-    }
-    let n = items.len() as i64;
-    let step = ix[2].unwrap_or(1);
-    if step == 0 {
-        return Err(format!("{ctx}: slice step cannot be zero"));
-    }
-    let bound = |i: Option<i64>, def: i64| {
-        i.map_or(def, |i| {
-            let i = if i < 0 { i + n } else { i };
-            if step > 0 { i.clamp(0, n) } else { i.clamp(-1, n - 1) }
-        })
-    };
-    let (mut i, stop) = if step > 0 { (bound(ix[0], 0), bound(ix[1], n)) } else { (bound(ix[0], n - 1), bound(ix[1], -1)) };
-    let mut out = Vec::new();
-    while (step > 0 && i < stop) || (step < 0 && i > stop) {
-        out.push(items[i as usize].clone());
-        i += step;
-    }
-    Ok(Val::List(out))
 }
 
 /// Concatenates two lists (`[..] + [..]`), enforcing `max_len`.
@@ -231,7 +183,7 @@ pub(crate) fn concat_lists(
     let total = lhs.len().saturating_add(rhs.len());
     if total > max_len {
         return Err(format!(
-            "{ctx}: concatenated list length ({total}) exceeds limit ({max_len})"
+            "{ctx}: concatenated list length ({total}) exceeds limit ({max_len}). Keep combined lists at {max_len} items or fewer, or split into separate statements"
         ));
     }
     lhs.extend(rhs);
@@ -242,6 +194,13 @@ pub(crate) fn concat_lists(
 pub(crate) fn statement_for_error(stmt_line: usize) -> String {
     format!(
         "line {stmt_line}: Schnapps-Pipe has no imperative 'for' loop; use a list comprehension instead: [expr for x in range(n)] or [expr for x in list] (e.g. union([box(1, 1, 1, at=(x, 0, 0)) for x in [-2, 0, 2]]))"
+    )
+}
+
+/// Actionable error for statement-level `if cond:` pointing to conditional expressions and filters.
+pub(crate) fn statement_if_error(stmt_line: usize) -> String {
+    format!(
+        "line {stmt_line}: Schnapps-Pipe has no imperative 'if' block; use a conditional expression (a if cond else b) or a comprehension filter ([expr for x in xs if cond])"
     )
 }
 

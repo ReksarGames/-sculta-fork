@@ -9,6 +9,7 @@ mod bare_expr;
 pub mod compact;
 mod pipe_expr;
 pub mod pipeline;
+mod repair;
 
 use schnapps_core::{Observation, Scene, SceneError};
 use std::cell::RefCell;
@@ -68,7 +69,11 @@ pub(crate) fn budget_recording() -> bool {
 pub(crate) fn budget_push(line: usize, name: &str, tris: usize) {
     BUDGET.with(|b| {
         if let Some(rows) = b.borrow_mut().as_mut() {
-            rows.assignments.push(BudgetEntry { line, name: name.to_string(), tris });
+            rows.assignments.push(BudgetEntry {
+                line,
+                name: name.to_string(),
+                tris,
+            });
         }
     });
 }
@@ -177,6 +182,9 @@ pub fn eval_script_with_unit(
 }
 
 /// Typed variant of [`eval_script_with_unit`] using `Scene::with_transaction`.
+///
+/// When a Schnapps-Pipe script fails, the error gains a verified `; fix: <corrected line>`
+/// (see `repair`). Scripts that evaluate today are unaffected: repair runs only on failure.
 pub fn eval_script_with_unit_typed(
     scene: &mut Scene,
     dialect: Dialect,
@@ -185,10 +193,44 @@ pub fn eval_script_with_unit_typed(
 ) -> Result<Observation, LangError> {
     // Ignore a single UTF-8 BOM at the start of either dialect.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    match eval_script_core(scene, dialect, src, unit) {
+        Err(LangError::Message(msg)) if dialect == Dialect::Pipe => {
+            // The failed transaction already rolled `scene` back to its pre-eval state.
+            // Disable filesystem imports on the scratch copy so speculative hint verification
+            // can never read local files that the failing script never reached (#902).
+            let mut base = scene.clone();
+            base.allow_fs_import = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            let started = Instant::now();
+            Err(LangError::Message(repair::annotate(src, msg, |patched| {
+                // Verification re-runs the script; heavy scripts keep the plain error.
+                #[cfg(not(target_arch = "wasm32"))]
+                if started.elapsed() > REPAIR_TIME_BUDGET {
+                    return Err("repair budget spent".to_string());
+                }
+                let mut scratch = base.clone();
+                eval_script_core(&mut scratch, dialect, patched, unit)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })))
+        }
+        other => other,
+    }
+}
+
+/// Wall-clock cap on verifying fixes for one failed eval.
+#[cfg(not(target_arch = "wasm32"))]
+const REPAIR_TIME_BUDGET: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn eval_script_core(
+    scene: &mut Scene,
+    dialect: Dialect,
+    src: &str,
+    unit: Option<schnapps_core::Unit>,
+) -> Result<Observation, LangError> {
     #[cfg(not(target_arch = "wasm32"))]
     let t0 = Instant::now();
-    let prev = scene.invariants_map();
-    scene.with_transaction(|sc| {
+    let (_, prev) = scene.with_transaction_observe(|sc| {
         if let Some(unit) = unit {
             sc.unit = unit;
         }
@@ -196,6 +238,7 @@ pub fn eval_script_with_unit_typed(
             .map_err(|e| LangError::from_scene("eval", e))?;
         sc.take_notes();
         sc.take_warnings();
+        sc.subsurf_seam_warnings.clear();
         let (_, events) = schnapps_core::boolean::with_tool_nudge_report(|| match dialect {
             Dialect::Pipe => pipeline::eval_pipe_inner(sc, src),
             Dialect::Compact => compact::eval_compact_inner(sc, src).map_err(|e| {
@@ -218,7 +261,7 @@ pub fn eval_script_with_unit_typed(
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     #[cfg(target_arch = "wasm32")]
     let ms = 0.0;
-    let obs = scene.observe(ms, Some(&prev));
+    let obs = scene.observe_with_pre_snapshot(ms, &prev);
     scene.take_notes();
     scene.take_warnings();
     Ok(obs)
@@ -235,9 +278,8 @@ pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/schnapps_pipe.gb
 
 /// Concise reference for Schnapps-Pipe (~485 o200k tokens).
 /// Keeps core MCP tool schemas strictly under 800 tokens; advanced topics load on demand via `spec_topic`.
-pub const SPEC_PIPE: &str = r#"Schnapps-Pipe (Z-up, watertight, default m; scalars persist):
-# starts a comment. // is floor division.
-name = expr | op (a line starting with | + - continues; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)], [e for i in xs], [e for (x,z) in pairs], nested [e for i in range(3) for j in range(i)], range(a,b,step); xs[i], p[-1] index lists/tuples; arc(cx,cy,r,a0,a1,segs=16,z=) -> (x,y[,z]) pts, deg, ends incl. (a mesh list pipes as its union; [..]+[..]; add/cut/union([..])); len(list or string), sum(numbers); math +-*/ // % pow(a,b) sqrt exp min max clamp(x,lo,hi) floor ceil round abs sin cos tan asin acos atan atan2 pi; deg = pi/180 (sin(30*deg)), deg(x)/rad(x) convert; a if cond else b (only the chosen branch runs, so macros may recurse), == != < <= > >= (chains 0<x<1; == on strings), and or not (short-circuit); + joins strings and numbers ("tile_"+i); last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
+pub const SPEC_PIPE: &str = r#"Schnapps-Pipe (Z-up, watertight, default m; scalars persist; # comment, // floor-div):
+name = expr | op (a line starting with | + - continues; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n) if c], [e for i in xs], [e for (x,z) in pairs], nested [e for i in range(3) for j in range(i)], range(a,b,step); xs[i], p[-1] index lists/tuples; arc(cx,cy,r,a0,a1,segs=16,z=) -> (x,y[,z]) pts, deg, ends incl. (a mesh list pipes as its union; [..]+[..]; add/cut/union([..])); len(list or string), sum(numbers); math +-*/ // % pow(a,b) sqrt exp min max clamp(x,lo,hi) floor ceil round abs sin cos tan asin acos atan atan2 pi; deg = pi/180 (sin(30*deg)), deg(x)/rad(x) convert; a if c else b (only the chosen branch runs, so macros may recurse), == != < <= > >= (chains 0<x<1; == on strings), and or not (short-circuit); + joins strings and numbers ("tile_"+i); last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
 Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)):
 box(sx,sy,sz) cyl(r,h,segs=32,axis=z) [6:k*60deg] cone(r0,r1,h,segs=32) sphere(r,segs=32,rings=) icosphere(r,subdiv=1) torus(R,r,segs=32,rings=) pipe(ro,ri,h,segs=32)
 revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=,plane="xy"|"xz"|"yz") [xz: points (x,z), extruded y0..y1; yz: points (y,z), along x] loft([(z,[(x,y),...]),...],t=0) sheet([[(x,y,z),...],...],t=0.02,closed=false) gear(z,m=,h=,bore=)
@@ -259,16 +301,17 @@ UV (fast, any faces= region): uvbox(scale=1,offset=,faces=) [cube projection by 
 Godot: collider(part|"Part"|"InstSet","convex" [hull]|"box"|"trimesh",only=true,faces=N [max triangles: 500 convex, 2000 trimesh]) adds node part_col-convcolonly|-colonly (same group+pivot, child of the part if an anim() moves it; inst() set: one per copy, call after parent(); only=false renames part to part-col|-convcol); rename(part|mesh,"New") [a mesh becomes a part: [rename(_s | move(i,0,0),"Sock_"+i) for i in range(3)]]; occluder(part|mesh|[meshes],name=) bake-only geometry: casts AO in bake_ao/bake_ao_tex, never exported, rendered or refined (a part moves out of the scene; del(name) removes it); load(path,parts=true[,frames=true]) keeps node names, groups, origins as pivots, materials
 Reference: refimage("sheet.png",view=left|right|front|back|top|bottom,crop=(x,y,w,h) px,size=(w_m,h_m) [one may be 0] | scale=px_per_m,center=(x,y,z),opacity=0.5,behind=true,rot=0 [deg CCW in view],flip=false) viewport-only traced image plane facing that ortho view (default centre: model bbox centre on that view's side); one per view; drawn by `schnapps render`, never exported/baked/linted; --no-ref hides
 Animation: anim("open",length=1.2,loop=false) | turn("Lid",axis=x,keys=[(s,deg[,ease]),...],ease="linear"|"in"|"out"|"in_out") | slide("Latch",dir=(1,0,0),keys=[(s,dist),...]) | follow("Rail","Drawer",0.5) | aim("Cylinder",at="Rod") | hide("LampOff",0.5) | show("LampOn",0.5) | mark("release",0.2) moves whole parts and group() paths from their rest pose, turn = about the pivot(...) or group pivot=, parent() children follow; scene .glb only (topic: anim)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,tangents,decimate,vcolor,bake_ao,bake_wear,bake_ao_tex,bake_normal) remesh(remesh,bisect,load) scene(group,parent,inst,decal_anchor) organic(blob,noise,vcolor by=) anim(anim,turn,slide,follow,aim,show,hide,mark)"#;
+Limits: 4096 stmts, 200k faces/part, 512 range/at/batch, 8192 comp, 16/16384 macro, 256 array (64 overlap); inst() for copies.
+Topics (inspect): deform(solidify,deform,smooth_add/cut) curves(bezier,nurbs,sweep,rect2d/fillet2d/cut2d) uv(unwrap,tangents,decimate,vcolor,bake_ao,bake_wear,bake_ao_tex,bake_normal) remesh(remesh,repair,bisect,load) scene(group,parent,inst,decal_anchor,assert,swing_clear) organic(blob,noise,vcolor by=) anim(anim,turn,slide,follow,aim,show,hide,mark) stdlib(cbore,heatset,snap,gusset,hinge,d_shaft,oring) limits"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
         "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),
-        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0|max_edge=) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts], max_edge=0|subdivs=)"),
+        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\"|\"shear\", axis=x|y|z, angle=45, factor=0.5, dir=x|y|z, subdivs=0|max_edge=) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts], max_edge=0|subdivs=)"),
         "bezier" => Some("bezier([(x,y,z),...], segs=24)"),
         "nurbs" | "bspline" => Some("nurbs([(x,y,z),...], degree=3, segs=32, weights=)"),
-        "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false, up=(x,y,z), frame=\"rmf\"|\"up\", roll=0)"),
+        "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, scales=, cap=\"flat\"|\"round\"|\"round_tip\", twist=0.0, closed=false, up=(x,y,z), frame=\"rmf\"|\"up\", roll=0)"),
         "conform" | "shrinkwrap" => Some("conform(target, offset=0, dir=(x,y,z), max_edge=0)"),
         "unwrap" | "uv" => Some("unwrap(angle=45, margin=0.01)"),
         "uvbox" => Some("uvbox(scale=1.0, offset=(0,0), faces=)"),
@@ -276,9 +319,9 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "uvrect" => Some("uvrect(u0, v0, u1, v1, faces=, axis=auto)  # image space, top-left origin"),
         "tangents" => Some("tangents(mode=\"mikk\"|\"radial\", origin=(x,y,z), axis=z)"),
         "decal_anchor" | "anchor" => Some("decal_anchor(name, size=(w,h[,d]), at=(x,y,z), normal=(0,0,1), up=(0,1,0), mode=)"),
-        "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false, by=\"noise\"|\"cavity\"|\"near\", colors=[..], range=(lo,hi), scale=, seed=, at=, r=)"),
+        "vcolor" | "bake_color" => Some("vcolor(color=(r,g,b), low=, high=, ramp=[(pos,(r,g,b)),...], axis=z, sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false, by=\"noise\"|\"cavity\"|\"near\", colors=[..], range=(lo,hi), scale=, seed=, at=, r=)"),
         "blob" => Some("blob([(x,y,z,r) | (x,y,z,rx,ry,rz) | (x0,y0,z0,x1,y1,z1,r) | (x0,y0,z0,r0,x1,y1,z1,r1), ...], k=0.02, res=, tris=, noise=(amp,scale,seed), pits=[(x,y,z,r)], honey=[(x,y,z,r,depth,cell)], on=part, gap=0, seed=0)"),
-        "noise" => Some("noise(amp, scale=0.05, seed=0)"),
+        "noise" => Some("| noise(amp, scale=0.05, seed=0) on a mesh; noise(x, y=0, z=0, seed=0) as a number"),
         "bake_ao" => Some("bake_ao(samples=32, dist=0.25, strength=1, max_edge=0, tol=0.04, budget=50000, see_through=false)"),
         "bake_wear" => Some("bake_wear(edge=3, cavity=0.02, samples=16, width=0.02, show=false)"),
         "bake_ao_tex" => Some("bake_ao_tex(size=1024, margin=4, samples=32, dist=0.25, strength=1, wear=true, edge=3, cavity=0.02, wear_samples=16, width=0.02, see_through=false)"),
@@ -292,10 +335,29 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "mark" => Some("mark(\"release\", seconds)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
+        "repair" => Some("repair(weld_tol=0.0, fill_holes=true, fix_winding=true)"),
+        "smooth_add" | "sadd" => Some("smooth_add(other, r, voxel_size=0.0, at=)"),
+        "smooth_cut" | "scut" => Some("smooth_cut(other, r, voxel_size=0.0, at=)"),
+        "smooth_intersect" | "sintersect" => Some("smooth_intersect(other, r, voxel_size=0.0, at=)"),
+        "rect2d" => Some("rect2d(w, h, at=(0,0), r=0, segs=8)"),
+        "circle2d" => Some("circle2d(r, at=(0,0), segs=32)"),
+        "ellipse2d" => Some("ellipse2d(rx, ry, at=(0,0), segs=32)"),
+        "slot2d" => Some("slot2d(length, width, at=(0,0), segs=16)"),
+        "regpoly2d" => Some("regpoly2d(n, r, at=(0,0), rot=0)"),
+        "fillet2d" => Some("fillet2d(r, segs=6)"),
+        "chamfer2d" => Some("chamfer2d(d)"),
+        "offset2d" => Some("offset2d(d, join=\"miter\"|\"round\", segs=6)"),
+        "union2d" | "cut2d" | "intersect2d" => Some("cut2d(other_2d_profile)"),
+        "swing_clear" => Some("swing_clear(moving, obstacle, origin=(0,0,0), axis=z, deg=90, steps=24, tol=0)"),
+        "slide_clear" => Some("slide_clear(moving, obstacle, dir=x, dist=1.0, steps=24, tol=0)"),
+        "grounded" => Some("grounded(part, z=0, tol=1e-4)"),
+        "connected" => Some("connected([part], tol=1e-4)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load_scene" => Some("load_scene(\"path.glb\", yup=, frames=)"),
         "load_solid" => Some("load_solid(\"path.glb\", yup=)"),
-        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=, parts=false, frames=false)"),
+        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=, parts=false, frames=false, union=false)"),
+        "intent" => Some("intent(\"seated\"|\"reveal\"|\"display\"|\"sheet\")"),
+                "scatter" => Some("scatter(part, count, seed=0, faces=)"),
         "group" => Some("group(\"parent/child\") or group(\"parent/child\", [\"a\", \"b\"])"),
         "parent" => Some("part = expr | parent(\"Body\") or parent(\"Child\", \"Body\")"),
         "inst" | "instance" => Some("inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=, group=, name=)"),
@@ -307,18 +369,23 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
     match topic.trim().to_lowercase().as_str() {
         "deform" => Ok(
-            "Schnapps-Pipe // Deform & Solidify:\n\
+            "Schnapps-Pipe // Deform, Solidify & Smooth SDF Blending:\n\
              - `solidify(t, offset=-1.0, open_top=false)` — true vertex-normal offset shell (safe on concave/curved shapes)\n\
              - `deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0)` — cuts the mesh into slabs along axis, then deforms. `subdivs=N` = exactly N slabs (1 = no cuts, max 64), `max_edge=L` = ceil(length/L) slabs, default ~10° per slab (taper 8); the note reports tris before -> after\n\
+             - `deform(\"shear\", axis=z, factor=0.5 | angle=15, dir=x|-x|y|-y|z|-z, subdivs=0)` — volume-preserving affine slant/lean anchored at min(axis)\n\
              - `deform(\"curve\", path=[(x,y,z),...], axis=x|y|z)` — parallel-transport curve warp (accepts `bezier()`/`nurbs()`)\n\
-             - `deform(\"lattice\", corners=[8 Vec3 points in (x,y,z) bit order: 000,100,010,110,001,101,011,111])` — trilinear 3D FFD cage; moves vertices only (tris unchanged; the note warns when long edges bow off a non-affine cage), `max_edge=L` (or `subdivs=N` = longest side / N) first splits edges longer than L"
+             - `deform(\"lattice\", corners=[8 Vec3 points in (x,y,z) bit order: 000,100,010,110,001,101,011,111])` — trilinear 3D FFD cage; moves vertices only (tris unchanged; the note warns when long edges bow off a non-affine cage), `max_edge=L` (or `subdivs=N` = longest side / N) first splits edges longer than L\n\
+             - `deform(\"noise\", amount=0.2, scale=1.0, octaves=4, seed=0)` — deterministic fBM normal displacement (accepts `amp=` alias); pair with `noise(x, y=0, z=0, seed=0)` in expressions and `scatter(part, count, seed=0, faces=)` for terrain/rock scatter\n\
+             - `smooth_add(other, r, voxel_size=0)` (`sadd`), `smooth_cut(other, r, voxel_size=0)` (`scut`), `smooth_intersect(other, r, voxel_size=0)` (`sintersect`) — C¹ polynomial SDF smooth-filleted booleans (guaranteed WT=ok NM=0 B=0; preserves materials)"
         ),
         "curves" => Ok(
-            "Schnapps-Pipe // Curves & Sketch Holes:\n\
+            "Schnapps-Pipe // 2D Sketching, 2D Booleans & Curves:\n\
+             - 2D primitives (return CCW loop): `rect2d(w, h, at=(0,0), r=0, segs=8)`, `circle2d(r, at=(0,0), segs=32)`, `ellipse2d(rx, ry, at=(0,0), segs=32)`, `slot2d(length, width, at=(0,0), segs=16)`, `regpoly2d(n, r, at=(0,0), rot=0)`\n\
+             - 2D ops (pipeable or functional): `fillet2d(r, segs=6)`, `chamfer2d(d)`, `offset2d(d, join=\"miter\"|\"round\", segs=6)`, `union2d(b)`, `cut2d(b)`, `intersect2d(b)` — e.g. `rect2d(60, 40) | fillet2d(6) | cut2d(slot2d(20, 8)) | extrude2d(0, 5)`\n\
              - `bezier([(x,y,z),...], segs=24)` -> returns 3D path list for `tube()`, `sweep()`, `deform(\"curve\")`\n\
              - `nurbs([(x,y,z),...], degree=3, segs=32, weights=)` -> clamped Cox-de Boor NURBS 3D path\n\
-             - `extrude2d(outer, z0, z1, holes=[[(x,y),...], ...])` -> watertight extrusion with inner holes (no booleans)\n\
-             - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep; frames are rotation-minimizing (no flips). `up=(x,y,z)`: profile +y starts toward up; `frame=\"up\"` keeps it toward up on every segment (a flat strip stays level on a 3D path); `roll=deg` turns the profile about the path"
+             - `extrude2d(profile_or_region, z0, z1, holes=[[(x,y),...], ...])` -> watertight extrusion with automatic multi-loop hole/island nesting\n\
+             - `sweep(profile2d, path3d, scale_end=1.0, scales=, cap=\"flat\"|\"round\"|\"round_tip\", twist=0.0, closed=false, up=)` -> tapered/twisted 3D rail sweep (`scale_end=0` or PCHIP `scales=[...]` forms watertight apex; `up=(0,0,1)` keeps upright); frames are rotation-minimizing (no flips). `up=(x,y,z)`: profile +y starts toward up; `frame=\"up\"` keeps it toward up on every segment (a flat strip stays level on a 3D path); `roll=deg` turns the profile about the path"
         ),
         "uv" | "normals" => Ok(
             "Schnapps-Pipe // Smooth Normals, Tangents & LSCM UVs:\n\
@@ -329,7 +396,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `uvplanar(axis=z, scale=1, offset=(0,0), faces=)` — one planar projection (`x|y|z|-x|-y|-z`, seen from that side)\n\
              - `uvrect(u0,v0,u1,v1, faces=, axis=)` — fit the selection's planar projection into one atlas cell (image coords, top-left origin; the selection's top edge goes to `v0`); use with `mat(..., texture=\"atlas.png\")` for labels/stickers\n\
              - `tangents(mode=\"mikk\"|\"radial\", origin=, axis=)` — emit glTF `TANGENT` (`VEC4`); `\"radial\"` infers revolution axis for spun-metal anisotropy\n\
-             - `vcolor(color=, low=, high=, axis=z, sun=, shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)` — bake per-corner vertex colors (gradients, directional/toon ramps, base/underside AO) exported as glTF 2.0 `COLOR_0`\n\
+             - `vcolor(color=, low=, high=, ramp=[(pos, color), ...], axis=z, sun=, shadow=, ambient=0.35, steps=0, ao=0, faces=, multiply=false)` — bake per-corner vertex colors (model-unit height ramps, gradients, directional/toon ramps, base/underside AO) exported as glTF 2.0 `COLOR_0`\n\
              - Bare `bake_ao(samples=32, dist=0.25, strength=1)` — ray-traced AO over ALL parts (parts occlude each other, instances occlude), multiplied into `COLOR_0.rgb` (linear); deterministic. AO is per vertex: `max_edge=0.05` first splits edges longer than that where AO varies > `tol` (0 = all long edges), `budget` caps the added triangles (stops early once AO error < `tol` everywhere); the note lists triangles per part and whether it converged; stops dark wedges on big faces. `see_through=true`: glass (alpha < 1 or transmission) casts no shade; also in `bake_ao_tex`. Neighbour context for the bake: `occluder(mesh)` (not refined, not exported)\n\
              - Bare `bake_wear(edge=3, cavity=0.02, samples=16, width=0.02)` — edge-wear mask in `COLOR_0.a`: 0.5 flat, ->1 convex edges, ->0 concave edges and part-contact cavities within `cavity` m; faces wider than `width` fade to 0.5. `show=true` (preview only) writes it to RGB instead. Godot reads it as `COLOR.a` in a shader\n\
              - Bare `bake_ao_tex(size=1024, margin=4, samples=32, dist=0.25, strength=1, wear=true, edge=3, cavity=0.02, wear_samples=16, width=0.02)` — texture bake for big props: auto lightmap-style `uv2` (`TEXCOORD_1`; box charts, shelf-packed, one atlas for all parts) + per-texel AO as glTF `occlusionTexture` (`texCoord: 1`, embedded PNG, on every material); scene `.glb` export also writes `<stem>_ao.png` and `<stem>_wear.png` (wear mask, same uv2, 0.5 flat / 1 convex edge within `width` / 0 crease or cavity). Call last (after `bake_ao`); writes TEXCOORD_0 too (glTF needs it); `inst()` copies occlude but are not baked\n\
@@ -347,14 +414,16 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Thin thorn tips blunt below ~0.7 voxel: lower `res` or `| add(cone(...))` a sharp tip. Check close-up: `schnapps render --part Name --view 35,25 --zoom 2 --out f.png`"
         ),
         "remesh" => Ok(
-            "Schnapps-Pipe // Remesh, Bisect & Import:\n\
+            "Schnapps-Pipe // Remesh, Repair, Bisect & Import:\n\
+             - `repair(weld_tol=0.0, fill_holes=true, fix_winding=true)` — topology-preserving mesh healing (welds vertices, removes degenerate/duplicate faces, splits boundary T-junctions, prunes non-manifold fins, fixes winding, caps holes while keeping original sharp CAD edges)\n\
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — plane cut with a planar cap unless an existing opening survives\n\
-             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in schnapps-server); `load(\"x.glb\", parts=true)` = `load_scene`: one part per node with its name, group path, node origin as pivot and materials\n\
+             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in schnapps-server; `union=true` joins multi-shell imports into one solid); `load(\"x.glb\", parts=true)` = `load_scene`: one part per node with its name, group path, node origin as pivot and materials\n\
              - `features(part)` — compile & cache compact CAD facts (planes, bores/bosses, symmetry, wall thickness)"
         ),
         "scene" => Ok(
-            "Schnapps-Pipe // Multi-Object Scene Graph, Hierarchy & Instancing:\n\
+            "Schnapps-Pipe // Multi-Object Scene Graph, Contracts & Instancing:\n\
+             - `assert <expr> [, \"msg\"]` — declarative spatial & kinematic contract (supports `== != < <= > >=`; fails with invariant violation + rollback): `grounded(part, z=0, tol=1e-4)`, `connected([part], tol=1e-4)`, `clearance(a, b)`, `swing_clear(moving, obstacle, origin=, axis=, deg=, steps=24, tol=0)`, `slide_clear(moving, obstacle, dir=, dist=, steps=24, tol=0)`, `section_loops(part, z)`, `section_area(part, z)`, `volume(part)`, `size_x/y/z(part)`.\n\
              - `part = expr | group(\"pavilion/drum\")` or `group(\"pavilion/drum\", [\"a\", \"b\"])` — build nested glTF parents. Both forms accept pivot=\"origin\" (default), \"base\", \"center\" or (x,y,z) in world units. Bounds include all descendants.\n\
              - `glass = ... | parent(\"Canister\")` or `parent(\"Glass\", \"Canister\")` — mesh parent: the child's glTF node goes under the parent part's mesh node, placed relative to the parent's pivot. Regrouping the parent moves its children with it; `group(\"Canister\", [...])` on a part's own path also reuses its node.\n\
              - `inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=..., group=\"pavilion/grille\"|\"Part\", name=\"bar\")` — spawn lightweight instances sharing 1 `Arc<PolyMesh>` prototype (O(1) RAM, 1-line observe summary, shared glTF mesh).\n\
@@ -363,6 +432,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Automatic O(V) GLB deduplication also collapses identical/translated/rotated/scaled parts into 1 shared glTF mesh automatically.\n\
              - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every part's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). A scene that uses part pivots keeps one mesh per part (no deduplication).\n\
              - Pass `scene: true` to MCP `export` (or `--scene` in `schnapps eval` / `schnapps render` / `schnapps draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
+             - `part | intent(\"seated\"|\"reveal\"|\"display\"|\"sheet\")` — declare intentional assembly contacts/reveals/thin backdrops so `lint` logs matching findings as `Info` while keeping `clean: true`.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
         "anim" => Ok(
@@ -380,7 +450,36 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `check` plays each clip alone and prints the range of every motion and the pairs, parent and child too, that get 0.5 mm deeper into each other than modelled or are dragged along while modelled into each other (thin parts: a third of the wall). It looks at every 1 mm of movement; depth is to the nearest surface. Touching at a stop is fine\n\
              - Written by scene export only (`--scene` / scene=true, `.glb`). `inst()` copies cannot move one by one, only with their part or group. The `collider()` of a moving part is written under it and follows; your own `parent(\"Lid_col-convcolonly\", \"Body\")` wins"
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, organic, anim)")),
+        "stdlib" | "lib" | "library" | "hardware" | "macros" | "idioms" => Ok(
+            "Schnapps-Pipe // Lazy Industrial-Design Standard Library (copy-paste `def` macros; all strict-watertight):\n\
+             # 1. Counterbored fastener cutter (extends +/-eps to avoid coplanar caps):\n\
+             def cbore_hole(r_thru, r_head, depth_head, h_total, eps=0.5) = cyl(r_thru, h_total + 2*eps, z0=-eps) | add(cyl(r_head, depth_head + 2*eps, z0=h_total - depth_head))\n\
+             # 2. Heat-set threaded insert boss (e.g. M3: r_od=4.0, r_insert=2.0, h=8, depth_insert=5.5):\n\
+             def heatset_boss(r_od, r_insert, h, depth_insert) = cyl(r_od, h, z0=0) | cut(cyl(r_insert, depth_insert + 1, z0=h - depth_insert))\n\
+             # 3. Cantilever snap-fit latch (beam along +X, width w along Y, thickness+barb along +Z):\n\
+             def snap_hook(len, w, t, barb, lip=1.5) = extrude2d([(0, 0), (len + lip, 0), (len + lip, t), (len, t + barb), (len, t), (0, t)], -w/2, w/2) | rot(90, 0, 0)\n\
+             # 4. Right-triangular structural gusset rib (X=0..len, Z=0..h, thickness t on Y):\n\
+             def gusset(len, h, t) = extrude2d([(0, 0), (len, 0), (0, h)], -t/2, t/2) | rot(90, 0, 0)\n\
+             # 5. Print-in-place hinge knuckle + leaf (hinge axis along X, radial clearance `gap`):\n\
+             def pip_hinge_leaf(r_pin, gap, wall, w_knuckle, l_leaf, t_leaf) = circle2d(r_pin + gap + wall) | union2d(rect2d(l_leaf, t_leaf, at=(r_pin + gap + wall*0.5 + l_leaf/2, 0))) | cut2d(circle2d(r_pin + gap)) | extrude2d(-w_knuckle/2, w_knuckle/2) | rot(0, 90, 0)\n\
+             # 6. Living-hinge staggered kerf relief cut array (pass directly to `panel | cut(...)`):\n\
+             def living_hinge_cuts(n_cols, pitch, slot_l, slot_w, h) = [box(slot_w, slot_l, h + 2, at=((i - (n_cols - 1)/2) * pitch, ((i % 2) - 0.5) * slot_l * 0.5, h/2)) for i in range(n_cols)]\n\
+             # 7. Anti-rotation D-shaft (or D-bore cutter; flat of `flat_depth` cut off +X):\n\
+             def d_shaft(r, flat_depth, h) = circle2d(r) | cut2d(rect2d(2*r, 2*r, at=(2*r - flat_depth, 0))) | extrude2d(0, h)\n\
+             # 8. O-ring face/radial gland groove cutter (`z0=h - depth` with `depth + eps` for face gland):\n\
+             def oring_groove(r_id, width, depth, z0=0) = pipe(r_id + width, r_id, depth, z0=z0)"
+        ),
+        "limits" => Ok(
+            "Schnapps-Pipe // Script, Geometry & Import Limits:\n\
+             - Statements per eval: 4,096 default (1,024 in schnapps-server); split across eval calls or use comprehensions/at=[]/inst()\n\
+             - Faces per part / prototype: 200,000 max (`subsurf` levels capped at 4; `icosphere` subdiv 0..5 = 20..20,480 faces)\n\
+             - Lists, `range()`, `at=[...]`, and boolean batches: 512 items max per call (multi-tool boolean: `tools * placements <= 512`); 8,192 total comprehension steps/eval\n\
+             - Patterns: `array()` / `radial()` max 256 copies (64 overlapping CSG unions); use `inst(proto, at=[...])` for larger counts\n\
+             - Macros & nesting: 16 call depth, 16,384 macro calls/eval, 128 parser levels (~63 nested parens/brackets), 16 MiB string joins/eval\n\
+             - Segment ranges: `bevel` segs 1..8; `revolve`/`pipe` segs 3..128; `loft` segs 8..128; `torus` segs 3..96, rings 3..48; `sphere` rings 3..48\n\
+             - Imports (`load`/`load_scene`): 32 MB file size, 200,000 faces, 4,096 instances, 16,384 node visits; MCP frame limit 16 MiB"
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, organic, anim, stdlib, limits)")),
     }
 }
 
@@ -473,7 +572,12 @@ mod tests {
 
     #[test]
     fn refimage_is_viewport_only_and_in_model_units() {
-        const PNG: &[u8] = & [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 2, 0, 0, 0, 240, 202, 234, 52, 0, 0, 0, 16, 73, 68, 65, 84, 120, 218, 99, 56, 97, 100, 4, 71, 12, 200, 28, 0, 126, 170, 9, 97, 36, 64, 19, 175, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2,
+            8, 2, 0, 0, 0, 240, 202, 234, 52, 0, 0, 0, 16, 73, 68, 65, 84, 120, 218, 99, 56, 97,
+            100, 4, 71, 12, 200, 28, 0, 126, 170, 9, 97, 36, 64, 19, 175, 0, 0, 0, 0, 73, 69, 78,
+            68, 174, 66, 96, 130,
+        ];
         let script = "units(\"mm\")\nb = box(100, 100, 100)\n";
         let mut plain = Scene::new();
         eval_script(&mut plain, Dialect::Pipe, script).unwrap();
@@ -490,13 +594,31 @@ mod tests {
         assert_eq!(top.size, [100.0, 50.0]); // 4 px / (40 px/m) = 0.1 m
         assert_eq!(top.rot, 90.0);
         // Same view replaces, not adds.
-        eval_script(&mut s, Dialect::Pipe, "refimage(\"ref.png\", view=\"left\", size=(0.1,0.05))").unwrap();
+        eval_script(
+            &mut s,
+            Dialect::Pipe,
+            "refimage(\"ref.png\", view=\"left\", size=(0.1,0.05))",
+        )
+        .unwrap();
         assert_eq!(s.refimages().len(), 2);
         // Never exported: the GLB is byte-identical to the scene without reference planes.
-        assert_eq!(s.export_scene_glb_bytes(true).unwrap(), plain.export_scene_glb_bytes(true).unwrap());
+        assert_eq!(
+            s.export_scene_glb_bytes(true).unwrap(),
+            plain.export_scene_glb_bytes(true).unwrap()
+        );
         assert_eq!(s.part_names(), plain.part_names());
-        assert!(eval_script(&mut s, Dialect::Pipe, "refimage(\"ref.png\", view=\"iso\", size=(1,1))").is_err());
-        assert!(eval_script(&mut s, Dialect::Pipe, "refimage(\"ref.png\", view=\"left\")").is_err());
+        assert!(eval_script(
+            &mut s,
+            Dialect::Pipe,
+            "refimage(\"ref.png\", view=\"iso\", size=(1,1))"
+        )
+        .is_err());
+        assert!(eval_script(
+            &mut s,
+            Dialect::Pipe,
+            "refimage(\"ref.png\", view=\"left\")"
+        )
+        .is_err());
         // The look renderer draws the scene with its planes, deterministically.
         let mut o = schnapps_core::render::look::RenderOptions::default();
         o.set("size", "64").unwrap();
@@ -671,8 +793,59 @@ mod tests {
 
         let e_load = eval_script(&mut s, Dialect::Pipe, "a = load()").unwrap_err();
         assert!(
-            e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=, parts=false, frames=false))"),
+            e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=, parts=false, frames=false, union=false))"),
             "{e_load}"
+        );
+    }
+
+    #[test]
+    fn test_documented_limits_and_actionable_limit_errors() {
+        assert!(SPEC_PIPE.contains("Limits:"), "{SPEC_PIPE}");
+        let lim = spec_topic("limits").expect("limits topic");
+        assert!(
+            lim.contains("4,096") && lim.contains("200,000") && lim.contains("512"),
+            "{lim}"
+        );
+
+        let mut s = Scene::new();
+        s.max_statements = 2;
+        let e_stmt = eval_script(&mut s, Dialect::Pipe, "a=1\nb=2\nc=3").unwrap_err();
+        assert!(
+            e_stmt.contains("maximum statement limit (2)")
+                && e_stmt.contains("split across multiple eval calls"),
+            "{e_stmt}"
+        );
+
+        let mut s2 = Scene::new();
+        let e_arr = eval_script(
+            &mut s2,
+            Dialect::Pipe,
+            "p = box(1,1,1) | array(257, step=(2,0,0))",
+        )
+        .unwrap_err();
+        assert!(
+            e_arr.contains("exceeds limit (256)") && e_arr.contains("inst(proto, at=[...])"),
+            "{e_arr}"
+        );
+
+        let e_rad =
+            eval_script(&mut s2, Dialect::Pipe, "p = box(1,1,1) | radial(257, r=5)").unwrap_err();
+        assert!(
+            e_rad.contains("exceeds limit (256)")
+                && e_rad.contains("inst(proto, at=[...], rot=[...])"),
+            "{e_rad}"
+        );
+
+        s2.max_faces_per_part = 500;
+        let e_sub = eval_script(
+            &mut s2,
+            Dialect::Pipe,
+            "p = sphere(1, segs=16, rings=12) | subsurf(2)",
+        )
+        .unwrap_err();
+        assert!(
+            e_sub.contains("max_faces_per_part") && e_sub.contains("Lower levels"),
+            "{e_sub}"
         );
     }
 }

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "schnapps-api"
+version = "0.5.0"
+description = "Typed zero-dependency Python CAD API for Schnapps"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["schnapps_api*"]

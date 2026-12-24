@@ -270,7 +270,7 @@ mod tests {
         let mut small = crate::primitives::make_box(0.2, 0.2, 0.2, 1);
         small.verts.iter_mut().for_each(|p| p.x += 2.0);
         scene.set_part("Small", small).unwrap();
-        let obs = Observation { ok: true, boolean_approximate: false, elapsed_ms: 1.0, parts: Default::default(), diff: String::new(), warnings: vec![], text: String::new() };
+        let obs = Observation { ok: true, boolean_approximate: false, elapsed_ms: 1.0, parts: Default::default(), diff: String::new(), warnings: vec![], sections: vec![], chord_features: vec![], text: String::new() };
         let o = CheckOptions { budget: vec![("Big".into(), 10)], target: Some((1000, 2000)), ..Default::default() };
         let t = check(&scene, Some(&obs), &o).unwrap().text;
         assert!(t.contains("all watertight"), "{t}");

@@ -12,47 +12,89 @@
 
 pub mod analytic;
 pub mod anim;
+mod bevel_pro;
 pub mod boolean;
+pub mod boundary;
+pub mod box_grid;
+pub mod bridge;
 #[doc(hidden)]
 pub mod bake;
-pub mod texbake;
 pub mod bvh4;
-pub mod check;
 mod cdt;
+pub mod check;
+pub(crate) mod codecs;
+pub mod convert;
 pub mod curves;
 pub mod deform;
+pub mod edge_split;
 pub mod export;
 pub mod export_opts;
+mod fasthash;
 pub mod features;
+pub(crate) mod formats;
 pub mod fs_roots;
 pub mod hull;
 pub mod import;
+pub mod influence;
 pub mod instancing;
 pub mod invariants;
 pub mod look;
 pub mod math;
 pub mod mesh;
+#[doc(hidden)]
+pub mod op_cache;
 pub mod ops;
-pub mod primitives;
 pub mod organic;
+pub mod primitives;
+pub mod quad_ring;
 pub mod remesh;
 pub mod render;
+pub mod repair;
 pub mod scene;
+pub mod sdf_blend;
 pub mod selector;
 pub(crate) mod simd;
+pub mod sketch2d;
+mod sorting;
 pub mod spatial;
 pub mod step_brep;
+pub mod texbake;
+pub mod ttf;
 pub mod units;
 pub mod uv;
 pub mod uv_policy;
 
-pub use anim::{Animation, ClipHit, ClipHits, Ease, Motion, Track};
 pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
+pub use anim::{Animation, ClipHit, ClipHits, Ease, Motion, Track};
+pub use codecs::base64_encode;
+pub use convert::{
+    convert_bytes, convert_file, ConvertError, ConvertOptions, ConvertReport, Encoding, Format,
+    PartMode, UpAxis,
+};
 pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
-pub use invariants::{LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants};
-pub use mesh::{DecalAnchor, Face, LineageId, Material, Pivot, PolyMesh, Tag, TangentMode, Texture};
-pub use scene::{Observation, Scene, SceneError};
+pub use invariants::{
+    LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants,
+};
+pub use mesh::{
+    DecalAnchor, Face, LineageId, Material, Pivot, PlanarTriangleJoin, PolyMesh, Tag, TangentMode,
+    Texture,
+};
+pub use ops::{grid_on_faces, FaceGridOptions};
+pub use render::{BlueprintOptions, FitCalloutSpec, PreviewOptions, RenderMode};
+pub use repair::{repair_mesh, RepairOptions, RepairReport};
+pub use scene::{
+    Observation, Scene, SceneCamera, SceneError, SceneLight, SceneLightKind, SectionObservation,
+};
+pub use sdf_blend::{smooth_boolean, SmoothBoolOp};
 pub use selector::{EdgeSelector, FaceSelector};
-pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
+pub use sketch2d::{
+    boolean_2d, chamfer_2d, circle_2d, clip_grid_on_region_2d, ellipse_2d, extrude_region_2d,
+    fillet_2d, offset_2d, rect_2d, regpoly_2d, slot_2d, BoolOp2d, JoinStyle2d, Pt2,
+};
+pub use spatial::{
+    is_assembly_connected, slide_clearance, swing_clearance, AnalyticClearanceReport,
+    ClearanceReport, ClearanceSource, ContactKind, PartContact, SectionReport,
+    SweepClearanceReport,
+};
 pub use units::Unit;

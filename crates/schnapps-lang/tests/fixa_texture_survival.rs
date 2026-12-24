@@ -91,7 +91,7 @@ fn relative_paths_resolve_next_to_the_script() {
     src.export(&d.join("piece.glb"), Some("p")).unwrap();
 
     let mut scene = Scene::new();
-    scene.script_dir = Some(d.clone());
+    scene.set_script_dir(Some(d.clone()));
     let obs = eval_script(&mut scene, Dialect::Pipe, r#"
 a = load("piece.glb")
 b = box(1,1,1) | mat("T", texture="tex dir/atlas.png") | uvbox()
@@ -112,7 +112,7 @@ fn external_image_uri_relative_to_the_glb() {
     std::fs::write(d.join("tex dir/atlas.png"), PNG).unwrap();
     std::fs::create_dir_all(d.join("out")).unwrap();
     let mut scene = Scene::new();
-    scene.script_dir = Some(d.clone());
+    scene.set_script_dir(Some(d.clone()));
     let obs = eval_script(&mut scene, Dialect::Pipe, r#"
 a = box(1,1,1) | mat("Ext", texture="tex dir/atlas.png", embed=false) | uvbox()
 b = box(1,1,1, at=(2,0,0)) | mat("Emb", texture="tex dir/atlas.png") | uvbox()

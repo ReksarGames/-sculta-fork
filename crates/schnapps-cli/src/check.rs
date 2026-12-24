@@ -64,7 +64,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read '{file}': {e}"))?;
     let mut scene = Scene::new();
     scene.strict_manifold = strict;
-    scene.script_dir = Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
+    scene.set_script_dir(Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf));
     let obs = eval_script_typed(&mut scene, Dialect::Pipe, &src).map_err(|e| e.to_string())?;
     let res = check(&scene, Some(&obs), &opts)?;
     let mut text = res.text;

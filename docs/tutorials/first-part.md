@@ -19,7 +19,7 @@ Check that `npx schnapps-3d` runs cleanly:
 npx -y schnapps-3d --version
 ```
 
-You should see `schnapps 0.4.7`.
+You should see `schnapps 0.5.0`.
 
 ## Step 1: Create and verify a base plate
 

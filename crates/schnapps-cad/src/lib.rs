@@ -3,32 +3,49 @@
 
 pub mod cnc_dfm;
 pub mod fits;
+pub mod joints;
 pub mod mcp;
 pub mod nurbs;
 pub mod params;
+pub mod sketch_solver;
 pub mod spatial;
 pub mod step_import;
+pub mod trimmed_solid;
+pub mod workplane;
 
 pub use cnc_dfm::{
-    audit_cnc_mesh, audit_cnc_scene, CncCheck, CncCheckStatus, CncMachine, CncMaterial,
-    CncOptions, CncReport,
+    analyze_3axis_accessibility, audit_cnc_mesh, audit_cnc_scene, AccessibilityReport, ApproachDir,
+    CncCheck, CncCheckStatus, CncMachine, CncMaterial, CncOptions, CncReport, FaceAccessibility,
 };
 pub use fits::{
     compute_iso_fit, list_metric_fasteners, lookup_metric_fastener, FitClass, IsoFitResult,
     MetricFastenerSpec, ToleranceBand,
+};
+pub use joints::{
+    evaluate_joint_motion, place_by_joint, JointFrame, JointKind, JointMotionReport, JointSpec,
 };
 pub use nurbs::{NurbsSurface, NurbsTessOptions};
 pub use params::{
     apply_param_overrides, diff_params, eval_with_params, eval_with_params_with_roots,
     extract_params, ParamDelta, ParamEvalResult, ParamSchema, ParamSpec,
 };
+pub use sketch_solver::{
+    solve_sketch, EntityRef, SketchConstraint, SketchEntity, SketchSolveResult, SketchSpec,
+    SketchStatus,
+};
 pub use spatial::{
     probe_mesh_surface, probe_scene_surface, verify_anchors, AnchorCheckResult, AnchorStatus,
     NamedAnchor, ProbedSurfaceKind, SurfaceProbeResult,
 };
 pub use step_import::{
-    import_step_bytes, inspect_step_bytes, StepAssemblyNode, StepColor, StepDocumentSummary,
-    StepImportedScene, StepSolidSummary,
+    import_step_bytes, inspect_step_bytes, read_step_file_bounded, StepAssemblyNode, StepColor,
+    StepDocumentSummary, StepImportedScene, StepSolidSummary, MAX_STEP_BYTES, MAX_STEP_ENTITIES,
+    MAX_STEP_OUTPUT_FACES, MAX_STEP_OUTPUT_VERTS,
+};
+pub use trimmed_solid::{AnalyticAudit, AnalyticFaceSummary, AnalyticSolid};
+pub use workplane::{
+    resolve_face_reference, verify_workplane_references, FaceReference, ReferenceResolution,
+    ReferenceStatus, Workplane,
 };
 
 use schnapps_core::import::import_mesh_bytes;
@@ -85,7 +102,11 @@ pub fn load_cad_path_with_roots(path: &Path, roots: &[PathBuf]) -> Result<Loaded
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let bytes = std::fs::read(path)?;
+    let bytes = if matches!(ext.as_str(), "step" | "stp") {
+        read_step_file_bounded(path)?
+    } else {
+        std::fs::read(path)?
+    };
     load_cad_bytes_with_roots(&bytes, &ext, roots)
 }
 
@@ -107,7 +128,8 @@ pub fn load_cad_bytes_with_roots(
             let imported = import_step_bytes(text.as_bytes())?;
             Ok(LoadedCadInput::Scene(imported.scene))
         }
-        "glb" | "obj" | "stl" => {
+        "glb" | "gltf" | "obj" | "stl" | "3mf" | "ply" | "off" | "usda" | "usdz" | "dae"
+        | "amf" | "x3d" | "wrl" | "fbx" | "vox" | "dxf" | "svg" => {
             let mesh = import_mesh_bytes(bytes, ext).map_err(CadError::InvalidGeometry)?;
             Ok(LoadedCadInput::Mesh(mesh))
         }
@@ -117,7 +139,7 @@ pub fn load_cad_bytes_with_roots(
             eval_schnapps_scene(src, roots)
         }
         other => Err(CadError::InvalidOption(format!(
-            "unsupported input extension '.{other}' (supported: .schnapps, .step, .stp, .glb, .obj, .stl)"
+            "unsupported input extension '.{other}' (supported: .schnapps, .step, .stp, .glb, .gltf, .obj, .stl, .3mf, .ply, .off, .usda, .usdz, .dae, .amf, .x3d, .wrl, .fbx, .vox, .dxf, .svg)"
         ))),
     }
 }
@@ -163,14 +185,70 @@ fn eval_schnapps_scene(script: &str, roots: &[PathBuf]) -> Result<LoadedCadInput
     Ok(LoadedCadInput::Scene(scene))
 }
 
-/// Export a [`Scene`] to `.glb`, `.step`/`.stp`, `.3mf`, `.stl`, `.obj`, `.svg`, or `.png`.
+/// Load any CAD/3D/2D file or `.schnapps` script into a normalized [`schnapps_core::convert::LoadedConversion`]
+/// (supporting `.step`/`.stp`, `.schnapps`, and all core converter formats).
+pub fn load_cad_conversion(
+    input: &Path,
+    from_override: Option<&str>,
+    dialect: Dialect,
+    opts: &schnapps_core::ConvertOptions,
+) -> Result<schnapps_core::convert::LoadedConversion> {
+    let ext = from_override
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .unwrap_or_else(|| {
+            input
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        });
+    match ext.as_str() {
+        "step" | "stp" => {
+            let bytes = read_step_file_bounded(input)?;
+            let imported = import_step_bytes(&bytes)?;
+            schnapps_core::convert::LoadedConversion::from_scene(imported.scene, "step", opts)
+                .map_err(|e| CadError::InvalidGeometry(e.to_string()))
+        }
+        "schnapps" => {
+            let src = std::fs::read_to_string(input)?;
+            let mut scene = Scene::new();
+            scene.strict_manifold = false;
+            if let Some(u) = opts.from_unit {
+                scene.unit = u;
+            }
+            eval_script(&mut scene, dialect, &src).map_err(CadError::Lang)?;
+            schnapps_core::convert::LoadedConversion::from_scene(scene, "schnapps", opts)
+                .map_err(|e| CadError::InvalidGeometry(e.to_string()))
+        }
+        _ => {
+            let fmt = match from_override {
+                Some(raw) => Some(
+                    schnapps_core::Format::from_extension(raw)
+                        .map_err(|e| CadError::InvalidOption(e.to_string()))?,
+                ),
+                None => None,
+            };
+            schnapps_core::convert::load_scene_from_file(input, fmt, opts)
+                .map_err(|e| CadError::InvalidGeometry(e.to_string()))
+        }
+    }
+}
+
+/// Convert a CAD or 3D file (including `.step`/`.stp`, `.schnapps`, and all core formats)
+/// to any supported output format using Schnapps's universal converter pipeline.
+pub fn convert_cad_file(
+    input: &Path,
+    output: &Path,
+    opts: &schnapps_core::ConvertOptions,
+) -> Result<schnapps_core::ConvertReport> {
+    let loaded = load_cad_conversion(input, None, Dialect::Pipe, opts)?;
+    schnapps_core::convert::export_loaded_to_file(&loaded, output, None, opts)
+        .map_err(|e| CadError::Export(e.to_string()))
+}
+
+/// Export a [`Scene`] to any supported mesh, CAD, blueprint, or preview format.
 /// Returns the number of bytes written.
-pub fn export_scene_to_path(
-    scene: &Scene,
-    out: &Path,
-    view: &str,
-    size: usize,
-) -> Result<usize> {
+pub fn export_scene_to_path(scene: &Scene, out: &Path, view: &str, size: usize) -> Result<usize> {
     let ext = out
         .extension()
         .and_then(|e| e.to_str())
@@ -185,9 +263,12 @@ pub fn export_scene_to_path(
             scene.export_blueprint_svg_scene(out)?;
             Ok(std::fs::metadata(out)?.len() as usize)
         }
-        "glb" | "step" | "stp" | "3mf" | "stl" | "obj" => Ok(scene.export_scene_path(out)?),
+        "glb" | "gltf" | "step" | "stp" | "3mf" | "stl" | "obj" | "ply" | "off" | "usda"
+        | "usdz" | "dae" | "amf" | "x3d" | "wrl" | "vox" | "dxf" | "blend" => {
+            Ok(scene.export_scene_path(out)?)
+        }
         other => Err(CadError::Export(format!(
-            "unsupported export extension '.{other}' (supported: .glb, .step, .stp, .3mf, .stl, .obj, .svg, .png)"
+            "unsupported export extension '.{other}' (supported: .glb, .gltf, .step, .stp, .3mf, .stl, .obj, .ply, .off, .usda, .usdz, .dae, .amf, .x3d, .wrl, .vox, .dxf, .svg, .png, .blend)"
         ))),
     }
 }

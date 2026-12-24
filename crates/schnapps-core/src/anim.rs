@@ -438,6 +438,9 @@ pub(crate) struct GltfBuffers<'a> {
     pub bin: &'a mut Vec<u8>,
     pub views: &'a mut Vec<Value>,
     pub accessors: &'a mut Vec<Value>,
+    /// Views and accessors of the file before the first one in these lists.
+    pub first_view: usize,
+    pub first_accessor: usize,
 }
 
 impl GltfBuffers<'_> {
@@ -447,14 +450,14 @@ impl GltfBuffers<'_> {
         }
         self.views.push(json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": data.len() * 4}));
         self.bin.extend(data.iter().flat_map(|v| v.to_le_bytes()));
-        let mut acc = json!({"bufferView": self.views.len() - 1, "componentType": 5126, "count": rows, "type": kind});
+        let mut acc = json!({"bufferView": self.first_view + self.views.len() - 1, "componentType": 5126, "count": rows, "type": kind});
         if kind == "SCALAR" {
             // Times: glTF requires their range, and they are sorted.
             acc["min"] = json!([data[0]]);
             acc["max"] = json!([data[rows - 1]]);
         }
         self.accessors.push(acc);
-        self.accessors.len() - 1
+        self.first_accessor + self.accessors.len() - 1
     }
 }
 
@@ -573,7 +576,7 @@ mod tests {
             ..Default::default()
         };
         let (mut bin, mut views, mut accessors) = (vec![0; 3], Vec::new(), Vec::new());
-        let mut out = GltfBuffers { bin: &mut bin, views: &mut views, accessors: &mut accessors };
+        let mut out = GltfBuffers { bin: &mut bin, views: &mut views, accessors: &mut accessors, first_view: 0, first_accessor: 0 };
         write_gltf(&[clip], &nodes, |_| Ok((0, [0.0, 0.0, 0.0, 1.0])), false, 0.1, &mut out).unwrap();
         let last = |view: usize, n: usize| -> Vec<f64> {
             let end = (views[view]["byteOffset"].as_u64().unwrap() + views[view]["byteLength"].as_u64().unwrap()) as usize;

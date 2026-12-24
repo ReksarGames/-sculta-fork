@@ -420,8 +420,8 @@ fn repo_scripts() -> Result<Vec<(String, String)>, String> {
 
 #[test]
 fn the_grammar_accepts_every_script_in_the_repository() {
-    let grammar =
-        Grammar::parse(SPEC_PIPE_GBNF).unwrap_or_else(|e| panic!("grammar/schnapps_pipe.gbnf: {e}"));
+    let grammar = Grammar::parse(SPEC_PIPE_GBNF)
+        .unwrap_or_else(|e| panic!("grammar/schnapps_pipe.gbnf: {e}"));
     let scripts = repo_scripts().expect("read script corpus");
     let valid: Vec<&(String, String)> = scripts
         .iter()
@@ -433,8 +433,10 @@ fn the_grammar_accepts_every_script_in_the_repository() {
         repo_root().display()
     );
     assert!(
-        valid.iter().any(|(l, _)| l.starts_with("SKILL.md:")),
-        "no ```schnapps blocks found in SKILL.md"
+        valid
+            .iter()
+            .any(|(l, _)| l.starts_with("skills/schnapps/SKILL.md:")),
+        "no ```schnapps blocks found in skills/schnapps/SKILL.md"
     );
     let mut refused = Vec::new();
     for (label, script) in &valid {
@@ -499,6 +501,7 @@ fn grammar_and_parser_agree_on_comments_strings_and_comprehensions() {
         "n = len([i + j for i in range(3) for (j, k) in [(i, 0)]])\nxs = [1, 2]\na = xs[-1] + [[3]][0][0]",
         "xs = [1, 2, 3, 4]\na = len(xs[1:3]) + len(xs[:-1]) + len(xs[::2]) + len(xs[ 1 : : -1 ])",
         "p = extrude2d([(-1, -1)] + arc(0, 0, 1, -90, 90, segs=8) + [(-1, 1)], 0, 1)",
+        "xs = [i * 2 for i in range(6) if i < 4 and i != 1]\nv = 1 if not(0 <= 3 < 5) else 2\np = box(1,1,2) | deform(\"shear\", axis=z, angle=15, dir=-y)",
     ] {
         eval_script(&mut Scene::new(), Dialect::Pipe, script)
             .unwrap_or_else(|err| panic!("{script:?}: {err}"));

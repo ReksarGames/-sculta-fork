@@ -1,6 +1,6 @@
 # Schnapps Documentation
 
-Schnapps (`v0.4.7`) is a headless, pure-Rust 3D polyhedral modeling engine built for AI agents, edge runtimes, CI pipelines, and developers. It runs through a native CLI (`schnapps`), a zero-dependency universal npm WASM package (`schnapps` for Node.js, Cloudflare Workers, Edge, and browsers), an MCP stdio server (`schnapps-mcp` / `schnapps-mcp`), an opt-in HTTP microservice (`schnapps-server`), and an offline Python sandbox kit (`sandbox/schnapps.py`).
+Schnapps (`v0.5.0`) is a headless, pure-Rust 3D polyhedral modeling engine built for AI agents, edge runtimes, CI pipelines, and developers. It runs through a native CLI (`schnapps`), a zero-dependency universal npm WASM package (`schnapps` for Node.js, Cloudflare Workers, Edge, and browsers), an MCP stdio server (`schnapps-mcp` / `schnapps-mcp`), an opt-in HTTP microservice (`schnapps-server`), and an offline Python sandbox kit (`sandbox/schnapps.py`).
 
 ```mermaid
 flowchart LR
@@ -55,7 +55,7 @@ flowchart LR
 These root files are packaged inside the `schnapps` npm tarball and tuned for coding agents:
 
 - [`docs/agent-setup.md`](agent-setup.md): Self-contained interactive setup runbook for coding agents (with truncation guard and per-step checks).
-- [`SKILL.md`](../SKILL.md): Drop-in agent skill with five smoke-tested `Schnapps-Pipe` recipes.
+- [`skills/schnapps/SKILL.md`](../skills/schnapps/SKILL.md): Drop-in agent skill with five smoke-tested `Schnapps-Pipe` recipes.
 - [`AGENTS.md`](../AGENTS.md): Compact agent workflow rules and CLI/MCP invocation guide.
 - [`llms.txt`](../llms.txt): Self-contained machine-readable language cheat sheet and repository index.
 - [`grammar/schnapps_pipe.gbnf`](../grammar/schnapps_pipe.gbnf): Formal GBNF grammar for constrained local-LLM decoding.

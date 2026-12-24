@@ -9,6 +9,8 @@ members = [
     "crates/schnapps-wasm",
     "crates/schnapps-print",
     "crates/schnapps-cad",
+    "crates/schnapps-sheet",
+    "crates/schnapps-fem",
 ]
 default-members = [
     "crates/schnapps-core",
@@ -18,10 +20,11 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.4.7"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.82"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/wrong-nebula/schnapps"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
@@ -55,6 +58,11 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 [profile.wasm-release]
 inherits = "release"

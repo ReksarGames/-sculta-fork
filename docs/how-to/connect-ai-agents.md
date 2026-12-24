@@ -15,7 +15,7 @@ Add the following entry to your MCP client configuration (`.mcp.json` for Claude
   "mcpServers": {
     "schnapps": {
       "command": "npx",
-      "args": ["-y", "-p", "schnapps-3d", "schnapps-mcp"]
+      "args": ["-y", "-p", "schnapps-3d", "schnapps-mcp", "--root", "/path/to/project"]
     }
   }
 }
@@ -29,7 +29,8 @@ If you built the native workspace (`cargo build --release`), point the client at
 {
   "mcpServers": {
     "schnapps": {
-      "command": "/absolute/path/to/schnapps/target/release/schnapps-mcp"
+      "command": "/absolute/path/to/schnapps/target/release/schnapps-mcp",
+      "args": ["--root", "/path/to/project"]
     }
   }
 }
@@ -62,9 +63,9 @@ Expected result: two JSON-RPC response lines where `id: 2` lists `eval`, `inspec
 
 ## Option B: Drive Schnapps from a shell-capable agent or VM (`boat.dev`, E2B, Modal)
 
-Agents with terminal access (Claude Code, Codex, `boat.dev`, E2B, Modal, Daytona) can use the drop-in [`SKILL.md`](../../SKILL.md) file directly with no MCP configuration:
+Agents with terminal access (Claude Code, Codex, `boat.dev`, E2B, Modal, Daytona) can use the drop-in [`skills/schnapps/SKILL.md`](../../skills/schnapps/SKILL.md) file directly with no MCP configuration:
 
-1. Copy [`SKILL.md`](../../SKILL.md) into your agent's skill directory (or keep it at the repository root).
+1. Install with `npx skills add wrong-nebula/schnapps`, or copy [`skills/schnapps/SKILL.md`](../../skills/schnapps/SKILL.md) into your agent's skill directory.
 2. Instruct the agent to fetch the compiled language reference once with `npx schnapps-3d spec` (or `schnapps spec` natively) and run every script through `eval --strict`.
 3. Inspect the exit code in automation: `0` means valid geometry, `3` means strict invariant failure (`WT!=ok` or `NM>0`).
 

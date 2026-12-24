@@ -22,6 +22,293 @@ fn parse_glb(bytes: &[u8]) -> (serde_json::Value, &[u8]) {
 }
 
 #[test]
+fn flat_normals_follow_mixed_face_offsets_and_repair_late_degeneracy() {
+    let mut mesh = PolyMesh::new();
+    mesh.smooth_angle_deg = None;
+    mesh.verts = vec![
+        Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Z,
+        Vec3::new(2.0, 0.0, 0.5), Vec3::new(0.5, 0.0, 0.0),
+    ];
+    mesh.add_face(vec![0, 1, 2], 1, None);
+    mesh.add_face(vec![0, 3, 4, 1], 2, None);
+    mesh.add_face(vec![0, 1, 5, 4, 3], 3, None);
+    let (normals, offsets) = mesh.compute_corner_normals_flat();
+    assert_eq!(offsets, [0, 3, 7, 12]);
+    assert_eq!(&normals[..3], &[Vec3::Z; 3]);
+    assert_eq!(&normals[3..7], &[Vec3::Y; 4]);
+    assert_eq!(&normals[7..], &[-Vec3::Y; 5]);
+
+    // The final face has no normal, even though every preceding face was valid.
+    mesh.add_face(vec![1, 6, 0], 4, None);
+    let (repaired, offsets) = mesh.compute_corner_normals_flat();
+    assert_eq!(offsets, [0, 3, 7, 12, 15]);
+    assert_eq!(&repaired[..12], normals.as_slice());
+    assert!(repaired[12..].iter().all(|n| n.z > 0.0 && (n.len() - 1.0).abs() < 1e-12));
+}
+
+#[test]
+fn corner_normals_stay_in_face_order_across_group_cache_evictions() {
+    let mut mesh = PolyMesh::new();
+    mesh.smooth_angle_deg = Some(1.0);
+    mesh.weighted_normals = true;
+    mesh.verts = vec![Vec3::ZERO, Vec3::X];
+    for i in 0..6 {
+        let angle = std::f64::consts::TAU * i as f64 / 6.0;
+        mesh.verts.push(Vec3::new(0.0, angle.cos(), angle.sin()));
+    }
+    // The first group recurs after one other group and again after five.
+    // Its shared corners also move within the triangle.
+    for (i, group) in [0, 1, 0, 2, 3, 4, 5, 0].into_iter().enumerate() {
+        let mut indices = [0, 1, group + 2];
+        indices.rotate_left(i % 3);
+        mesh.add_face(indices.to_vec(), 1, None);
+    }
+    let (normals, offsets) = mesh.compute_corner_normals_flat();
+    for fi in 0..mesh.faces.len() {
+        for &n in &normals[offsets[fi]..offsets[fi + 1]] {
+            assert!((n - mesh.face_normal(fi)).len() < 1e-12);
+        }
+    }
+    assert_eq!(normals[0], normals[offsets[2] + 1]);
+    assert_eq!(normals[0], normals[offsets[7] + 2]);
+}
+
+#[test]
+fn identical_smoothing_masks_keep_distinct_fallbacks_when_normals_cancel() {
+    let mut mesh = PolyMesh::new();
+    mesh.smooth_angle_deg = Some(180.0);
+    mesh.weighted_normals = true;
+    mesh.verts = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+    mesh.add_face(vec![0, 1, 2], 1, None);
+    mesh.add_face(vec![0, 2, 1], 2, None);
+    let (normals, _) = mesh.compute_corner_normals_flat();
+    assert_eq!(&normals[..3], &[Vec3::Z; 3]);
+    assert_eq!(&normals[3..], &[-Vec3::Z; 3]);
+}
+
+#[test]
+fn short_faces_keep_fallback_normals_for_missing_vertices() {
+    let mut mesh = PolyMesh::new();
+    mesh.verts = vec![Vec3::ZERO, Vec3::Y, Vec3::Z];
+    mesh.add_face(vec![0, 1, 2], 1, None);
+    mesh.faces.push(schnapps_core::Face::new(vec![0, usize::MAX], 2, 0));
+    mesh.faces.push(schnapps_core::Face::new(vec![99], 3, 0));
+    for weighted in [true, false] {
+        mesh.weighted_normals = weighted;
+        for angle in [None, Some(35.0)] {
+            mesh.smooth_angle_deg = angle;
+            let (normals, offsets) = mesh.compute_corner_normals_flat();
+            assert_eq!(offsets, [0, 3, 5, 6]);
+            assert_eq!(&normals[3..], &[Vec3::X, Vec3::X, Vec3::Z]);
+        }
+    }
+}
+
+#[test]
+fn weighted_corner_normals_distinguish_edges_from_polygon_diagonals() {
+    let normals = |second: usize, tag: Option<&str>| {
+        let mut mesh = PolyMesh::new();
+        mesh.verts = vec![
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::X + Vec3::Y,
+            Vec3::Y,
+            Vec3::new(-1.0, 0.0, 0.0005),
+        ];
+        // The slight tilt keeps both faces within the coplanar threshold.
+        mesh.add_face(smallvec::smallvec![0, second, 4], 1, tag);
+        mesh.add_face(smallvec::smallvec![0, 1, 2, 3], 2, None);
+        let (normals, offsets) = mesh.compute_corner_normals_flat();
+        assert_eq!(offsets, [0, 3, 7]);
+        normals
+    };
+
+    // Vertex 1 belongs only to the quad. Its normal should tilt only when
+    // the triangle shares the closing edge and has the same bevel status.
+    let edge = normals(3, None);
+    assert!(edge[4].x > 1e-5);
+    assert_eq!(edge[0], edge[3]);
+    assert_eq!(edge[1], edge[6]);
+    assert_eq!(normals(2, None)[4], Vec3::Z);
+    assert_eq!(normals(3, Some("bevel"))[4], Vec3::Z);
+}
+
+#[test]
+fn coplanar_groups_compare_each_triangle_to_the_original_seed() {
+    let mut mesh = PolyMesh::new();
+    mesh.verts = vec![
+        Vec3::ZERO,
+        Vec3::X,
+        Vec3::Y,
+        Vec3::new(-1.0, 0.0, 0.001),
+        Vec3::new(0.0, -1.0, 0.0013),
+    ];
+    // Each successive tilt is below the threshold, but the last face is
+    // outside the first face's tolerance. Interleave a degenerate face.
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 2, 2], 2, None);
+    mesh.add_face(smallvec::smallvec![2, 3, 0], 3, None);
+    mesh.add_face(smallvec::smallvec![3, 4, 0], 4, None);
+    let normals = mesh.compute_corner_normals();
+    // Vertices 1 and 4 each see just their own group.
+    assert!((normals[0][1].x - 0.0005).abs() < 1e-9);
+    assert_eq!(normals[0][1].y, 0.0);
+    assert!(normals[3][1].y > 0.001);
+    assert!(normals[1].iter().all(|n| n.is_finite()));
+}
+
+#[test]
+fn weighted_quad_shares_coordinates_without_changing_normal_or_area() {
+    let mut mesh = PolyMesh::new();
+    let origin = Vec3::new(1e6, -2e6, 3e6);
+    mesh.verts = vec![
+        origin,
+        origin + Vec3::X,
+        origin + Vec3::new(1.5, 2.0, 0.5),
+        origin + Vec3::Y,
+        origin + Vec3::Z,
+    ];
+    mesh.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+    mesh.add_face(smallvec::smallvec![1, 0, 4], 2, None);
+    mesh.smooth_angle_deg = Some(180.0);
+    mesh.weighted_normals = true;
+    // Both angles at the shared origin are right angles, so only area
+    // affects the relative weights of the nonplanar quad and triangle.
+    let expected = (mesh.face_normal(0) * mesh.face_area(0)
+        + mesh.face_normal(1) * mesh.face_area(1))
+        .normalized();
+    let (normals, offsets) = mesh.compute_corner_normals_flat();
+    assert_eq!(offsets, [0, 4, 7]);
+    for i in [0, 5] {
+        assert!((normals[i] - expected).len() < 1e-12);
+    }
+}
+
+#[test]
+fn degenerate_corner_fallback_keeps_area_weights_in_all_shading_modes() {
+    let mut mesh = PolyMesh::new();
+    mesh.verts = vec![
+        Vec3::ZERO,
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z * 2.0,
+        Vec3::X * 2.0,
+        Vec3::X * 3.0,
+    ];
+    // The two right angles at the origin face +Z and +Y with areas 0.5 and 2.
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 3, 4], 2, None);
+    mesh.add_face(smallvec::smallvec![0, 4, 5], 3, None); // collinear
+    let area_normal = (Vec3::Z + Vec3::Y * 4.0).normalized();
+    for weighted in [true, false] {
+        mesh.weighted_normals = weighted;
+        for smooth in [None, Some(100.0)] {
+            mesh.smooth_angle_deg = smooth;
+            let (normals, offsets) = mesh.compute_corner_normals_flat();
+            assert_eq!(offsets, [0, 3, 6, 9]);
+            assert!((normals[6] - area_normal).len() < 1e-12);
+            let expected = match smooth {
+                None => Vec3::Z,
+                Some(_) if weighted => area_normal,
+                Some(_) => (Vec3::Y + Vec3::Z).normalized(),
+            };
+            assert!((normals[0] - expected).len() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn corner_weights_stay_aligned_across_degenerate_faces() {
+    let mut mesh = PolyMesh::new();
+    mesh.verts = vec![
+        Vec3::ZERO,
+        Vec3::X,
+        Vec3::X + Vec3::Y,
+        Vec3::Z,
+        Vec3::X + Vec3::Z,
+        Vec3::X * 0.5,
+        Vec3::Y,
+    ];
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 5, 1], 2, None); // collinear
+    mesh.add_face(smallvec::smallvec![1, 0, 3, 4], 3, None);
+    mesh.add_face(smallvec::smallvec![0, 3, 6], 4, None);
+    mesh.smooth_angle_deg = Some(100.0);
+
+    // The origin sees 45° of +Z, 90° of +Y and 90° of -X.
+    // The quad has twice the area of either triangle.
+    for weighted in [false, true] {
+        mesh.weighted_normals = weighted;
+        let (normals, offsets) = mesh.compute_corner_normals_flat();
+        assert_eq!(offsets, [0, 3, 6, 10, 13]);
+        let y = if weighted { 4.0 } else { 2.0 };
+        let origin = Vec3::new(-2.0, y, 1.0).normalized();
+        for i in [0, 7, 10] {
+            assert!((normals[i] - origin).len() < 1e-12);
+        }
+        let right = Vec3::new(0.0, y, 2.0).normalized();
+        for i in [1, 6] {
+            assert!((normals[i] - right).len() < 1e-12);
+        }
+    }
+
+    mesh.smooth_angle_deg = None;
+    let (flat, _) = mesh.compute_corner_normals_flat();
+    assert_eq!(flat[0], Vec3::Z);
+    assert_eq!(flat[7], Vec3::Y);
+    assert_eq!(flat[10], -Vec3::X);
+    assert!(flat[3..6].iter().all(|n| n.is_finite()));
+}
+
+#[test]
+fn weighted_normals_keep_the_last_bit_of_a_full_fan() {
+    for count in [64, 65] {
+        let mut mesh = PolyMesh::new();
+        mesh.add_vert(Vec3::ZERO);
+        // The triangles share only the center, keeping their area groups
+        // separate. Only the final triangle tilts.
+        for i in 1..=count {
+            let z = if i == count { 0.25 } else { 0.0 };
+            let a = mesh.add_vert(Vec3::X);
+            let b = mesh.add_vert(Vec3::new(0.0, 1.0, z));
+            mesh.add_face(smallvec::smallvec![0, a, b], 1, None);
+        }
+        let (normals, _) = mesh.compute_corner_normals_flat();
+        assert!(normals[0].y < 0.0);
+
+        // A disconnected bevel forces the general mask path without
+        // changing any of the original faces' contributions.
+        let start = mesh.verts.len();
+        mesh.verts.extend([Vec3::X, Vec3::Y, Vec3::Z]);
+        mesh.add_face(smallvec::smallvec![start, start + 1, start + 2], 2, Some("bevel"));
+        let (general, _) = mesh.compute_corner_normals_flat();
+        assert_eq!(normals, general[..normals.len()]);
+    }
+}
+
+#[test]
+fn weighted_normals_apply_primary_face_across_mask_boundaries() {
+    let mut mesh = PolyMesh::new();
+    mesh.add_vert(Vec3::ZERO);
+    for y in -64..=0 {
+        mesh.add_vert(Vec3::new(1.0, f64::from(y), 0.0));
+    }
+    for i in 1..=64 {
+        mesh.add_face(smallvec::smallvec![0, i, i + 1], 1, Some("bevel"));
+    }
+    // The only primary face at the center is the 65th incident triangle.
+    let end = mesh.add_vert(Vec3::new(1.0, 1.0, 0.2));
+    let primary = mesh.add_face(smallvec::smallvec![0, end - 1, end], 2, None);
+    let expected = mesh.face_normal(primary);
+    let (normals, offsets) = mesh.compute_corner_normals_flat();
+    for &start in &offsets[..mesh.faces.len()] {
+        assert!((normals[start] - expected).len() < 1e-12);
+    }
+    // The outer tip sees only bevel faces.
+    assert_eq!(normals[1], Vec3::Z);
+}
+
+#[test]
 fn test_zero_length_normals_repaired_and_shifted_newell_accurate() {
     // Box far from origin with an intentional collinear stitch triangle attached
     let mut mesh = make_box(1.0, 1.0, 1.0, 1);
@@ -72,6 +359,36 @@ fn test_zero_length_normals_repaired_and_shifted_newell_accurate() {
             }
         }
     }
+}
+
+#[test]
+fn glb_welds_repeated_corners_but_preserves_seams() {
+    let vertex_count = |mesh: &PolyMesh| {
+        let bytes = write_glb_bytes(mesh, true).expect("GLB");
+        let (json, _) = parse_glb(&bytes);
+        let pos = &json["meshes"][0]["primitives"][0]["attributes"]["POSITION"];
+        json["accessors"][pos.as_u64().unwrap() as usize]["count"].as_u64().unwrap()
+    };
+    let mut mesh = PolyMesh::new();
+    mesh.verts = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 2, None);
+    assert_eq!(vertex_count(&mesh), 3);
+
+    mesh.faces[1].verts.reverse();
+    assert_eq!(vertex_count(&mesh), 6);
+    mesh.faces[1].verts.reverse();
+    for f in &mut mesh.faces {
+        f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    }
+    mesh.faces[1].uvs[0][0] = 0.25;
+    assert_eq!(vertex_count(&mesh), 4);
+    for f in &mut mesh.faces {
+        f.uvs.clear();
+        f.colors = vec![[1.0; 4]; 3];
+    }
+    mesh.faces[1].colors[1][0] = 0.5;
+    assert_eq!(vertex_count(&mesh), 4);
 }
 
 #[test]
@@ -141,9 +458,10 @@ fn test_glb_unconditional_welding_per_prim_compaction_and_u16_indices() {
         5123
     );
 
-    // Round-trip import succeeds with u16 indices
+    // Round-trip import succeeds with u16 indices and reconstructs 4-gon quads via `quad_tris`
     let rt = read_glb_bytes(&glb).expect("round-trip u16 glb");
-    assert_eq!(rt.faces.len(), arc_a.triangulated().faces.len());
+    assert!(rt.faces.iter().any(|f| f.verts.len() == 4));
+    assert_eq!(rt.triangulated().faces.len(), arc_a.triangulated().faces.len());
 }
 
 #[test]
@@ -351,7 +669,13 @@ fn test_glb_omits_unused_texcoord0_and_welds_smooth_vertices_without_45deg_split
             "{label}: UV-less GLB should weld strictly on (POSITION, NORMAL) ({pos_cnt} != {expected_verts})"
         );
         let rt = read_glb_bytes(&glb).expect("round-trip untextured glb");
-        assert_eq!(rt.faces.len(), mesh.triangulated().faces.len());
+        let expected_glb_faces: usize = mesh
+            .faces
+            .iter()
+            .map(|f| if f.verts.len() <= 4 { 1 } else { f.verts.len() - 2 })
+            .sum();
+        assert_eq!(rt.faces.len(), expected_glb_faces);
+        assert_eq!(rt.triangulated().faces.len(), mesh.triangulated().faces.len());
     }
 
     // 2. Scene GLB export also omits TEXCOORD_0 when untextured and preserves it when unwrapped
@@ -1020,4 +1344,208 @@ fn summary_reports_non_finite_vertices() {
     mesh.verts[0].x = f64::NAN;
     let line = schnapps_core::MeshInvariants::compute(&mesh).summary_line("box");
     assert!(line.contains("WT=BAD") && line.contains(" NaN=1 "), "{line}");
+}
+
+#[test]
+fn test_uv_unwrap_analytic_developable_cyl_cone_crosspipe_sphere_and_torus() {
+    use schnapps_core::boolean::{boolean_op, BoolOp};
+    use schnapps_core::primitives::{make_cone, make_icosphere, make_torus};
+
+    // 1. 360° Cylinder (`segs = 32 >= 16`) -> 3 charts (1 isometric band + 2 caps), ~1.000 stretch
+    let mut cyl = make_cylinder(1.0, 2.5, 32, 1);
+    let st_cyl = unwrap_lscm(&mut cyl, 45.0, 0.01).expect("unwrap cylinder");
+    assert_eq!(st_cyl.inverted_tris, 0);
+    assert_eq!(
+        st_cyl.charts, 3,
+        "expected 3 charts (1 360° band + 2 caps) on cylinder, got {}",
+        st_cyl.charts
+    );
+    assert!(
+        st_cyl.mean_stretch <= 1.005,
+        "expected near-zero isometric stretch on cylinder, got {:.4}",
+        st_cyl.mean_stretch
+    );
+
+    // 2. Pointed Cone (`r_top = 0`, `segs = 32`) -> 2 charts (1 single-sector polar mantle + 1 base disc)
+    let mut cone = make_cone(1.2, 0.0, 2.4, 32, 2);
+    let st_cone = unwrap_lscm(&mut cone, 45.0, 0.01).expect("unwrap pointed cone");
+    assert_eq!(st_cone.inverted_tris, 0);
+    assert_eq!(
+        st_cone.charts, 2,
+        "expected 2 charts (1 polar paper-cone sector + 1 base cap) on pointed cone, got {}",
+        st_cone.charts
+    );
+    assert!(
+        st_cone.mean_stretch <= 1.01,
+        "expected near-zero isometric stretch on pointed cone, got {:.4}",
+        st_cone.mean_stretch
+    );
+
+    // 3. Steinmetz Cross-Drilled Pipe (`cyl | cut(transverse cyl)`) -> <= 6 developable half-shell + cap charts!
+    let host = make_cylinder(1.0, 4.0, 32, 3);
+    let mut bore = make_cylinder(0.45, 3.0, 24, 4);
+    bore.rotate_deg(90.0, 0.0, 0.0);
+    let mut cross_pipe =
+        boolean_op(&host, &bore, BoolOp::Difference, None, 5).expect("cross_pipe diff");
+    let st_cp = unwrap_lscm(&mut cross_pipe, 45.0, 0.01).expect("unwrap cross_pipe");
+    assert_eq!(st_cp.inverted_tris, 0);
+    assert!(
+        st_cp.charts <= 8,
+        "expected <= 8 developable charts on cross-drilled pipe, got {}",
+        st_cp.charts
+    );
+    assert!(
+        st_cp.mean_stretch <= 1.015,
+        "expected isometric developable stretch on cross-drilled pipe, got {:.4}",
+        st_cp.mean_stretch
+    );
+
+    // 4. Analytic Icosphere (`subdiv = 2`) -> 6 Cube-Sphere charts
+    let mut sph = make_icosphere(1.5, 2, 6);
+    let st_sph = unwrap_lscm(&mut sph, 45.0, 0.01).expect("unwrap icosphere");
+    assert_eq!(st_sph.inverted_tris, 0);
+    assert_eq!(
+        st_sph.charts, 6,
+        "expected 6 Cube-Sphere UV charts on analytic icosphere, got {}",
+        st_sph.charts
+    );
+
+    // 5. Analytic Torus (`segs = 32 x 20`) -> 4 quadrant strip charts
+    let mut tor = make_torus(2.0, 0.55, 32, 20, 7);
+    let st_tor = unwrap_lscm(&mut tor, 45.0, 0.01).expect("unwrap torus");
+    assert_eq!(st_tor.inverted_tris, 0);
+    assert_eq!(
+        st_tor.charts, 4,
+        "expected 4 quadrant UV charts on analytic torus, got {}",
+        st_tor.charts
+    );
+
+    // 6. Revolved Spherical Dome + Toroidal Fillet + Cylindrical Stem + Planar Base:
+    //    verifies `make_revolve` lifts circular-arc runs to `Sphere` & `Torus` and coalesces collinear segments!
+    use schnapps_core::analytic::AnalyticSurface;
+    use schnapps_core::curves::eval_bezier_3d;
+    use schnapps_core::primitives::{make_loft, make_revolve, make_sheet, make_sweep};
+
+    let mut rev_pts: Vec<(f64, f64)> = vec![
+        (0.0, 0.0),
+        (0.5, 0.0),
+        (1.0, 0.0), // 2 collinear base plane segments -> 1 Plane
+        (1.0, 0.6),
+        (1.0, 1.2), // 2 collinear vertical segments -> 1 Cylinder
+    ];
+    // Quarter-circle toroidal fillet centered at `(rc = 1.4, zc = 1.2)` with `r_arc = 0.4` (`rc > r_arc`)
+    for k in 1..=6 {
+        let a = std::f64::consts::PI - (std::f64::consts::FRAC_PI_2 * (k as f64) / 6.0);
+        rev_pts.push((1.4 + 0.4 * a.cos(), 1.2 + 0.4 * a.sin()));
+    }
+    // Spherical dome cap centered on Z axis `(rc = 0.0, zc = 1.6)` with `R = 1.4`
+    for k in 1..=8 {
+        let a = std::f64::consts::FRAC_PI_2 * (k as f64) / 8.0;
+        rev_pts.push((1.4 * a.cos(), 1.6 + 1.4 * a.sin()));
+    }
+    let mut goblet = make_revolve(&rev_pts, 28, 8).expect("revolve dome+fillet");
+    assert!(
+        goblet
+            .surfaces
+            .iter()
+            .any(|s| matches!(s, AnalyticSurface::Sphere { .. })),
+        "make_revolve must lift Z-axis circular-arc profile runs to AnalyticSurface::Sphere"
+    );
+    assert!(
+        goblet
+            .surfaces
+            .iter()
+            .any(|s| matches!(s, AnalyticSurface::Torus { .. })),
+        "make_revolve must lift off-axis circular-arc fillet runs to AnalyticSurface::Torus"
+    );
+    assert_eq!(
+        goblet.surfaces.len(),
+        4,
+        "expected exact 4 coalesced B-Rep surfaces (Plane + Cylinder + Torus + Sphere), got {:?}",
+        goblet.surfaces
+    );
+    let st_gob = unwrap_lscm(&mut goblet, 45.0, 0.01).expect("unwrap revolved dome+fillet");
+    assert_eq!(st_gob.inverted_tris, 0);
+
+    // 7. Curved 3D Bezier Sweep (`16`-gon smooth profile) -> 2 planar end-cap surfaces +
+    //    `3` charts on proportioned tubes (`<= 4` when Pass-2 bisects >2.4:1 elongated ribbons for 2x atlas fill)!
+    let path = eval_bezier_3d(
+        &[
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.2, 0.8, 0.5),
+            Vec3::new(2.4, -0.6, 1.4),
+            Vec3::new(3.6, 0.2, 2.0),
+        ],
+        18,
+    )
+    .expect("bezier path");
+    let prof16: Vec<(f64, f64)> = (0..16)
+        .map(|k| {
+            let a = std::f64::consts::TAU * (k as f64) / 16.0;
+            (0.48 * a.cos(), 0.36 * a.sin())
+        })
+        .collect();
+    let mut swept = make_sweep(&prof16, &path, false, 9).expect("make_sweep");
+    assert_eq!(
+        swept.surfaces.len(),
+        2,
+        "curved smooth sweep must tag exact 2 planar end-caps without fragmenting the smooth quad mantle"
+    );
+    let st_sw = unwrap_lscm(&mut swept, 45.0, 0.01).expect("unwrap curved sweep");
+    assert_eq!(st_sw.inverted_tris, 0);
+    assert_eq!(
+        st_sw.charts, 3,
+        "expected 3 UV charts (1 structured R x C sweep mantle + 2 end-caps), got {}",
+        st_sw.charts
+    );
+
+    // 8. Smooth Multi-Section Loft -> 2 planar end-caps + 3 UV charts (`1` structured mantle + `2` caps)
+    let mut sections = Vec::new();
+    for s in 0..6 {
+        let u = (s as f64) / 5.0;
+        let z = 2.5 * u;
+        let rx = 0.8 - 0.25 * u;
+        let ry = 0.55 + 0.2 * (u * std::f64::consts::PI).sin();
+        let ring: Vec<(f64, f64)> = (0..16)
+            .map(|k| {
+                let a = std::f64::consts::TAU * (k as f64) / 16.0;
+                (rx * a.cos(), ry * a.sin())
+            })
+            .collect();
+        sections.push((z, ring));
+    }
+    let mut lofted = make_loft(&sections, 16, 10).expect("make_loft");
+    assert_eq!(lofted.surfaces.len(), 2);
+    let st_lf = unwrap_lscm(&mut lofted, 45.0, 0.01).expect("unwrap loft");
+    assert_eq!(st_lf.inverted_tris, 0);
+    assert_eq!(
+        st_lf.charts, 3,
+        "expected 3 UV charts (1 structured R x C loft mantle + 2 end-caps), got {}",
+        st_lf.charts
+    );
+
+    // 9. Thickened Open Curved Parametric Sheet (`8 x 10` grid) -> 0 UV inversions, <= 6 charts (top + bottom + 4 rims)
+    let grid_pts: Vec<Vec<Vec3>> = (0..8)
+        .map(|r| {
+            let v = (r as f64) / 7.0;
+            (0..10)
+                .map(|c| {
+                    let u = (c as f64) / 9.0;
+                    Vec3::new(
+                        3.0 * (u - 0.5),
+                        2.2 * (v - 0.5),
+                        0.45 * (u * std::f64::consts::PI).sin() * (v * std::f64::consts::PI).sin(),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let mut canopy = make_sheet(&grid_pts, 0.08, false, 11).expect("make_sheet");
+    let st_sh = unwrap_lscm(&mut canopy, 45.0, 0.01).expect("unwrap sheet");
+    assert_eq!(st_sh.inverted_tris, 0);
+    assert!(
+        st_sh.charts <= 6,
+        "expected <= 6 structured UV charts (top + bottom + 4 rims) on curved sheet, got {}",
+        st_sh.charts
+    );
 }

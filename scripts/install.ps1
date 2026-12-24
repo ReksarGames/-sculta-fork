@@ -3,7 +3,7 @@
 #
 #   irm https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.ps1 | iex
 #
-# Env: SCHNAPPS_VERSION=v0.4.7 (default: latest), SCHNAPPS_INSTALL_DIR (default: %LOCALAPPDATA%\schnapps\bin).
+# Env: SCHNAPPS_VERSION=v0.5.0 (default: latest), SCHNAPPS_INSTALL_DIR (default: %LOCALAPPDATA%\schnapps\bin).
 # Anywhere with Node 18+: `npx -y schnapps-3d`.
 $ErrorActionPreference = "Stop"
 

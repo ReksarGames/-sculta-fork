@@ -83,9 +83,9 @@ Prints `schnapps <version>` and the `Schnapps-Pipe` header.
 
 Schnapps's MCP server exposes **4 tools** (`eval`, `inspect`, `tx`, `export`) in under 800 tokens.
 
-Choose the command matching Step 3:
-- **Path A (npm WASM):** command `"npx"`, args `["-y", "-p", "schnapps-3d", "schnapps-mcp"]`
-- **Path B (native binary):** command `"/absolute/path/to/schnapps-mcp"`, args `[]`
+Choose the command matching Step 3 (pass `--root /path/to/project` to confine reads/writes to the project folder):
+- **Path A (npm WASM):** command `"npx"`, args `["-y", "-p", "schnapps-3d", "schnapps-mcp", "--root", "/path/to/project"]`
+- **Path B (native binary):** command `"/absolute/path/to/schnapps-mcp"`, args `["--root", "/path/to/project"]`
 
 Before editing any config file, show the exact snippet to the person and wait for approval:
 
@@ -95,20 +95,20 @@ Before editing any config file, show the exact snippet to the person and wait fo
     "mcpServers": {
       "schnapps": {
         "command": "npx",
-        "args": ["-y", "-p", "schnapps-3d", "schnapps-mcp"]
+        "args": ["-y", "-p", "schnapps-3d", "schnapps-mcp", "--root", "/path/to/project"]
       }
     }
   }
   ```
 - **Claude Code CLI** (ask before running):
   ```sh
-  claude mcp add schnapps -- npx -y -p schnapps-3d schnapps-mcp
+  claude mcp add schnapps -- npx -y -p schnapps-3d schnapps-mcp --root /path/to/project
   ```
 - **Codex (`~/.codex/config.toml`)** (ask before editing):
   ```toml
   [mcp_servers.schnapps]
   command = "npx"
-  args = ["-y", "-p", "schnapps-3d", "schnapps-mcp"]
+  args = ["-y", "-p", "schnapps-3d", "schnapps-mcp", "--root", "/path/to/project"]
   ```
 
 **Check:** Probe the MCP stdio server directly without touching the person's IDE (replace `npx -y -p schnapps-3d schnapps-mcp` with the native `schnapps-mcp` path for Path B):
@@ -138,7 +138,7 @@ mkdir -p .agents/skills/schnapps
 curl -fsSL https://raw.githubusercontent.com/wrong-nebula/sculta/main/SKILL.md -o .agents/skills/schnapps/SKILL.md
 ```
 
-(On Path B, you may copy `~/src/schnapps/SKILL.md` instead of curling.)
+(On Path B, you may copy `~/src/schnapps/skills/schnapps/SKILL.md` instead of curling.)
 
 **Check:** `head -n 5 .agents/skills/schnapps/SKILL.md` shows `name: schnapps`.
 

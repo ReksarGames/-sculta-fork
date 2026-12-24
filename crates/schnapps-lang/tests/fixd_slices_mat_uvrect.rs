@@ -27,8 +27,8 @@ fn list_slices_follow_python() {
     assert_eq!(slice("[v*2 for v in xs[1:3]]"), (2.0, 10.0, 4.0));
     let err = |src: &str| eval_script(&mut Scene::new(), Dialect::Pipe, src).unwrap_err();
     assert!(err("xs = [1,2]\ny = xs[::0]").contains("step cannot be zero"));
-    assert!(err("xs = [1,2]\ny = xs[0.5:]").contains("whole numbers"));
-    assert!(err("y = 3[1:]").contains("not indexable"));
+    assert!(err("xs = [1,2]\ny = xs[0.5:]").contains("must be an integer"));
+    assert!(err("y = 3[1:]").contains("requires a list or string"));
     // ':' outside brackets is still an error.
     assert!(err("a: 1").contains("':'"));
 }

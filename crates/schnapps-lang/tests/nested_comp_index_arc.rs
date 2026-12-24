@@ -49,8 +49,8 @@ grid = union([box(0.5, 0.5, 0.5, at=(i, j, 0)) for i in range(2) for j in range(
 #[test]
 fn nested_comprehension_errors_and_limits() {
     let e = eval_err("n = len([i for i in range(3) 5])");
-    assert!(e.contains("expected ']' or another 'for'"), "{e}");
-    let e = eval_err("n = len([i + j for i in range(100) for j in range(100)])");
+    assert!(e.contains("in list comprehension"), "{e}");
+    let e = eval_err("n = len([i + j for i in range(400) for j in range(100)])");
     assert!(e.contains("total list comprehension iterations exceed limit"), "{e}");
     // an empty outer loop never touches the inner clause
     let s = eval_ok("n = len([i for i in [] for j in range(3)])");
@@ -89,9 +89,9 @@ fn postfix_indexing_errors() {
     let e = eval_err("xs = [1, 2]\na = xs[-3]");
     assert!(e.contains("out of range"), "{e}");
     let e = eval_err("n = 4\na = n[0]");
-    assert!(e.contains("not indexable"), "{e}");
+    assert!(e.contains("cannot index"), "{e}");
     let e = eval_err("xs = [1, 2]\na = xs[0.5]");
-    assert!(e.contains("whole number"), "{e}");
+    assert!(e.contains("must be an integer"), "{e}");
 }
 
 #[test]

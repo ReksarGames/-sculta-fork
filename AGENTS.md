@@ -19,13 +19,13 @@ Add to your MCP client config (Claude Code, Cursor, Codex, Antigravity, etc.) â€
   "mcpServers": {
     "schnapps": {
       "command": "npx",
-      "args": ["-y", "-p", "schnapps-3d", "schnapps-mcp"]
+      "args": ["-y", "-p", "schnapps-3d", "schnapps-mcp", "--root", "/path/to/project"]
     }
   }
 }
 ```
 
-> Also see [`docs/agent-setup.md`](docs/agent-setup.md) for an agent-driven interactive setup runbook and [`SKILL.md`](SKILL.md) for a compact, drop-in Agent Skill file ready for LLM skill loaders.
+> Also see [`docs/agent-setup.md`](docs/agent-setup.md) for an agent-driven interactive setup runbook and [`skills/schnapps/SKILL.md`](skills/schnapps/SKILL.md) for a compact, drop-in Agent Skill file ready for LLM skill loaders.
 
 ### Exposed Tools
 | Tool | Purpose |

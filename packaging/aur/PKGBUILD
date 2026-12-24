@@ -1,0 +1,21 @@
+# Maintainer: Schnapps Contributors <https://github.com/wrong-nebula/schnapps>
+# AUR package template for prebuilt static Linux binaries (#43).
+# Update `pkgver` and `sha256sums_*` from the GitHub Release `.sha256` file on each tagged release.
+pkgname=schnapps-bin
+pkgver=0.5.0
+pkgrel=1
+pkgdesc="Pure-Rust headless 3D polyhedral modeling engine and MCP server (prebuilt static binaries)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/wrong-nebula/schnapps"
+license=('GPL-3.0-or-later')
+provides=('schnapps' 'schnapps-mcp')
+conflicts=('schnapps')
+source_x86_64=("${url}/releases/download/v${pkgver}/schnapps-linux-x86_64-musl.tar.gz")
+source_aarch64=("${url}/releases/download/v${pkgver}/schnapps-linux-aarch64-musl.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/schnapps" "${pkgdir}/usr/bin/schnapps"
+  install -Dm755 "${srcdir}/schnapps-mcp" "${pkgdir}/usr/bin/schnapps-mcp"
+}

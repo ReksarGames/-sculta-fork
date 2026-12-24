@@ -111,7 +111,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read '{file}': {e}"))?;
     let mut scene = Scene::new();
     // Relative load()/texture= paths resolve next to the script, as in `schnapps eval`.
-    scene.script_dir = Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf);
+    scene.set_script_dir(Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf));
     eval_script(&mut scene, Dialect::Pipe, &src)?;
     if let Some(m) = movie {
         return film(&scene, &opts, &m);

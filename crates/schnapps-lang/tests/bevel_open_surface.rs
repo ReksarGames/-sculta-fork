@@ -14,15 +14,41 @@ fn bevel_never_opens_a_closed_solid() {
         Err(err) => assert!(err.contains("would leave an open surface"), "{err}"),
         Ok(obs) => {
             let inv = &obs.parts["x"];
-            assert!(inv.watertight && inv.boundary_edges == 0 && inv.non_manifold_edges == 0, "{}", obs.text);
+            assert!(
+                inv.watertight && inv.boundary_edges == 0 && inv.non_manifold_edges == 0,
+                "{}",
+                obs.text
+            );
         }
     }
     let src = "x = gear(22, module=0.64, h=0.14) | bevel(\"all\", 0.24) | bevel(\"all\", 0.22) | bevel(\"top_rim\", 0.29)";
     let mut s = Scene::new();
-    // With per-corner clamping the two `all` bevels stay closed and the rounded top has no
-    // rim edge left; either way no open surface comes back.
-    let err = eval_script(&mut s, Dialect::Pipe, src).unwrap_err();
-    assert!(err.contains("would leave an open surface") || err.contains("matched 0 edges"), "{err}");
+    match eval_script(&mut s, Dialect::Pipe, src) {
+        Err(err) => assert!(
+            err.contains("would leave an open surface") || err.contains("matched 0 edges"),
+            "{err}"
+        ),
+        Ok(obs) => {
+            let inv = &obs.parts["x"];
+            assert!(
+                inv.watertight && inv.boundary_edges == 0 && inv.non_manifold_edges == 0,
+                "{}",
+                obs.text
+            );
+        }
+    }
+    let src_partial = "x = gear(22, module=0.64, h=0.14) | bevel(\"all\", 0.24) | bevel(\"all\", 0.22) | bevel(\"on:z>0.069\", 0.29)";
     let mut s = Scene::new();
-    eval_script(&mut s, Dialect::Pipe, "y = box(2, 2, 1) | bevel(\"all\", 0.2)").unwrap();
+    let err = eval_script(&mut s, Dialect::Pipe, src_partial).unwrap_err();
+    assert!(
+        err.contains("would leave an open surface") || err.contains("matched 0 edges"),
+        "{err}"
+    );
+    let mut s = Scene::new();
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "y = box(2, 2, 1) | bevel(\"all\", 0.2)",
+    )
+    .unwrap();
 }
