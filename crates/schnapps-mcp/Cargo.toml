@@ -1,0 +1,35 @@
+[package]
+name = "schnapps-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "schnapps-mcp"
+path = "src/main.rs"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/schnapps-linux-{ target-arch }-musl{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+disabled-strategies = ["quick-install", "compile"]
+
+[package.metadata.binstall.overrides.'cfg(target_os = "macos")']
+pkg-url = "{ repo }/releases/download/v{ version }/schnapps-macos-{ target-arch }{ archive-suffix }"
+
+[package.metadata.binstall.overrides.'cfg(target_os = "windows")']
+pkg-url = "{ repo }/releases/download/v{ version }/schnapps-windows-{ target-arch }{ archive-suffix }"
+pkg-fmt = "zip"
+
+[dependencies]
+schnapps-core = { path = "../schnapps-core" }
+schnapps-lang = { path = "../schnapps-lang" }
+serde_json = "1.0"
+
+[lints]
+workspace = true
+
+[features]
+jpeg = ["schnapps-core/jpeg"]

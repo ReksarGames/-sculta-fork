@@ -1,16 +1,16 @@
-"""Autonomous Karpathy-style Autoresearch Hill-Climber for `sculta-core`.
+"""Autonomous Karpathy-style Autoresearch Hill-Climber for `schnapps-core`.
 
 Continuously proposes targeted algorithmic optimizations to a chosen Rust kernel file
-(e.g. `crates/sculta-core/src/boolean.rs`, `mesh.rs`, `render.rs`, `invariants.rs`),
+(e.g. `crates/schnapps-core/src/boolean.rs`, `mesh.rs`, `render.rs`, `invariants.rs`),
 compiles in release mode, measures median latency via `perf_bench`, verifies strict
 invariants via `kernel_tests` + 11,000-op `fuzz_invariants` + byte-identical `.glb`
 determinism, and keeps ONLY verified speedups (>= 2% faster, 0 invariant regressions).
 
 Usage:
-  python3 bench/autoresearch_runner.py --target crates/sculta-core/src/boolean.rs --iters 10 --model anthropic/claude-opus-5.5
+  python3 bench/autoresearch_runner.py --target crates/schnapps-core/src/boolean.rs --iters 10 --model anthropic/claude-opus-5.5
   python3 bench/autoresearch_runner.py --dry-run   # Just measure baseline & verify all gates
-  python3 bench/autoresearch_runner.py --metric render_512px --target crates/sculta-core/src/render/checksum.rs
-  python3 bench/autoresearch_runner.py --metric weld --target crates/sculta-core/src/mesh.rs
+  python3 bench/autoresearch_runner.py --metric render_512px --target crates/schnapps-core/src/render/checksum.rs
+  python3 bench/autoresearch_runner.py --metric weld --target crates/schnapps-core/src/mesh.rs
 """
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ import time
 from pathlib import Path
 from typing import Optional, Tuple
 
-SCULTA_ROOT = Path(__file__).resolve().parent.parent
-LOG_FILE = SCULTA_ROOT / "bench/results/autoresearch_log.jsonl"
+SCHNAPPS_ROOT = Path(__file__).resolve().parent.parent
+LOG_FILE = SCHNAPPS_ROOT / "bench/results/autoresearch_log.jsonl"
 
 
 def cargo_env() -> dict:
@@ -62,8 +62,8 @@ def run_perf_bench(metric: str, reps: int) -> Tuple[bool, float, str]:
     reference = None
     for _ in range(reps):
         p = subprocess.run(
-            ["cargo", "run", "--release", "--offline", "-p", "sculta-core", "--example", "perf_bench"],
-            cwd=str(SCULTA_ROOT),
+            ["cargo", "run", "--release", "--offline", "-p", "schnapps-core", "--example", "perf_bench"],
+            cwd=str(SCHNAPPS_ROOT),
             env=cargo_env(),
             text=True,
             capture_output=True,
@@ -89,8 +89,8 @@ def run_perf_bench(metric: str, reps: int) -> Tuple[bool, float, str]:
 
 def verify_all_rust_gates() -> Tuple[bool, str]:
     p = subprocess.run(
-        ["cargo", "test", "--release", "--offline", "-p", "sculta-core", "--", "--test-threads=1"],
-        cwd=str(SCULTA_ROOT),
+        ["cargo", "test", "--release", "--offline", "-p", "schnapps-core", "--", "--test-threads=1"],
+        cwd=str(SCHNAPPS_ROOT),
         env=cargo_env(),
         text=True,
         capture_output=True,
@@ -157,7 +157,7 @@ def propose_patch(
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--target", default="crates/sculta-core/src/boolean.rs")
+    ap.add_argument("--target", default="crates/schnapps-core/src/boolean.rs")
     ap.add_argument("--iters", type=int, default=5)
     ap.add_argument("--model", default="anthropic/claude-opus-5.5")
     ap.add_argument("--min-gain-pct", type=float, default=2.0)
@@ -182,7 +182,7 @@ def main() -> None:
     from eval_baseline import load_api_key
 
     api_key = load_api_key()
-    target_path = SCULTA_ROOT / args.target
+    target_path = SCHNAPPS_ROOT / args.target
     backup_path = target_path.with_suffix(target_path.suffix + ".ar_bak")
     history = []
 

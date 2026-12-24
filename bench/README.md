@@ -1,11 +1,11 @@
-# Sculta Benchmarks & Verification Suite
+# Schnapps Benchmarks & Verification Suite
 
-Independent geometric verification, LLM benchmark harnesses, and archived evaluation logs for Sculta.
+Independent geometric verification, LLM benchmark harnesses, and archived evaluation logs for Schnapps.
 
 ## Requirements
 
 - Python 3.10+ with `trimesh`, `scipy`, `numpy`, `tiktoken` (and `matplotlib` for chart generation).
-- Compiled Sculta binaries (`cargo build --release`).
+- Compiled Schnapps binaries (`cargo build --release`).
 - Optional: local Blender executable for `bpy` comparison / `.blend` import checks. Set `BLENDER_BIN=/path/to/blender` if `blender` is not on `PATH`.
 - Optional: `OPENROUTER_API_KEY` for running LLM evaluation matrices (`eval_baseline.py`, `eval_ablation.py`, `eval_matrix.py`).
 
@@ -17,9 +17,9 @@ Independent geometric verification, LLM benchmark harnesses, and archived evalua
 | `tasks.py` | Canonical 12-task exact-dimension benchmark definitions and Blender reference generators (`ref_meshes/*.glb`). |
 | `gate_verify.py` | End-to-end automated verification gate across all 12 canonical geometries, MCP token budget, binary footprint, and fuzz suite. |
 | `verify_tier1_parity.py` | Parity checks for deformers, curves, LSCM UV packing, QEM decimation, and Surface Nets remeshing against Blender. |
-| `eval_baseline.py` / `eval_ablation.py` / `eval_matrix.py` | Multi-model LLM evaluation harnesses (`bpy` vs `Sculta-Pipe` / `Sculta-DSL`). |
-| `csg_bench.py` | CSG wall-time benchmark over `bench/csg/*.sculta` (multi-hole plates, sequential milling cuts, boss unions, an agent-style bracket); median of `--reps` runs, every part checked for `WT=ok NM=0 B=0`, optional `--baseline <sculta binary>` comparison of time and per-part genus/volume. |
-| `csg_parity.py` | Result parity of two `sculta` binaries over every script corpus in the repository (`bench/csg`, `tests/e2e/fixtures`, `examples`, the stress matrices): status, WT/NM/B, genus, volume and bbox per part, plus `.glb` determinism. |
+| `eval_baseline.py` / `eval_ablation.py` / `eval_matrix.py` | Multi-model LLM evaluation harnesses (`bpy` vs `Schnapps-Pipe` / `Schnapps-DSL`). |
+| `csg_bench.py` | CSG wall-time benchmark over `bench/csg/*.schnapps` (multi-hole plates, sequential milling cuts, boss unions, an agent-style bracket); median of `--reps` runs, every part checked for `WT=ok NM=0 B=0`, optional `--baseline <schnapps binary>` comparison of time and per-part genus/volume. |
+| `csg_parity.py` | Result parity of two `schnapps` binaries over every script corpus in the repository (`bench/csg`, `tests/e2e/fixtures`, `examples`, the stress matrices): status, WT/NM/B, genus, volume and bbox per part, plus `.glb` determinism. |
 
 Run scripts directly from the repository root (e.g. `python3 bench/gate_verify.py`).
 
@@ -31,7 +31,7 @@ The runner scores the median of the repeated runs in milliseconds. The default `
 
 ## CSG Booleans: Before / After
 
-Localized booleans, the exact (constrained-triangulation) split step, the incremental self-intersection and manifold certificates, and Delaunay re-triangulation of rebuilt planar regions (see [`docs/explanation/architecture.md`](../docs/explanation/architecture.md#localized-booleans-on-a-growing-part)), measured with `python3 bench/csg_bench.py --baseline <main build> --reps 7` on an 8-core Apple Silicon host; median wall time of `sculta eval --strict`. Raw numbers: [`results/csg_bench_localized.json`](results/csg_bench_localized.json).
+Localized booleans, the exact (constrained-triangulation) split step, the incremental self-intersection and manifold certificates, and Delaunay re-triangulation of rebuilt planar regions (see [`docs/explanation/architecture.md`](../docs/explanation/architecture.md#localized-booleans-on-a-growing-part)), measured with `python3 bench/csg_bench.py --baseline <main build> --reps 7` on an 8-core Apple Silicon host; median wall time of `schnapps eval --strict`. Raw numbers: [`results/csg_bench_localized.json`](results/csg_bench_localized.json).
 
 | workload | faces | volume | this branch (ms) | main (ms) | speed-up |
 |---|---|---|---|---|---|
@@ -51,4 +51,4 @@ Every workload gives the same genus and volume as `main`, and `bench/csg_parity.
 ## Archived Optimization Scripts & Results
 
 - `results/` stores the raw JSON/JSONL trial logs referenced by [`docs/EXTENDED_BENCHMARK_REPORT.md`](../docs/EXTENDED_BENCHMARK_REPORT.md) and the archived reports in `docs/`.
-- `colab_autoresearch.py`, `colab_autoresearch_w2.py`, `colab_autoresearch_w3.py`, and [`notebooks/sculta_autoresearch_colab.ipynb`](../notebooks/sculta_autoresearch_colab.ipynb) are **historical optimization scripts** written against earlier intermediate commits (their embedded source patches have already been integrated into `crates/sculta-core` and are not intended to be re-applied on `main`).
+- `colab_autoresearch.py`, `colab_autoresearch_w2.py`, `colab_autoresearch_w3.py`, and [`notebooks/schnapps_autoresearch_colab.ipynb`](../notebooks/schnapps_autoresearch_colab.ipynb) are **historical optimization scripts** written against earlier intermediate commits (their embedded source patches have already been integrated into `crates/schnapps-core` and are not intended to be re-applied on `main`).

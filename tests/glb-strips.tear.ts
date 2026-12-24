@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "triangles" | "strip"; mirrored: boolean };
 
@@ -35,8 +35,8 @@ function pair({ op, mirrored }: Action) {
   ]);
 }
 
-const scene = host<ScultaSession, Action, boolean>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, boolean>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, action) {
     s.insertAsset("pair.glb", pair(action));
     const p = s.eval('p = load("pair.glb")', { strict: true }).parts.p;

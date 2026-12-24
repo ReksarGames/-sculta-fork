@@ -1,10 +1,10 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { quote: string; newline: string; tail: string };
 
-const parser = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const parser = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { quote, newline, tail }) {
     const label = ["one", "two # literal", "three"].join(newline);
     const code = "p = box(1,1,1) | mat(" + quote + label + quote + ")" + newline + tail;

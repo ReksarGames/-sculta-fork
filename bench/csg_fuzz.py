@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Differential CSG fuzz: thousands of generated models, a candidate `sculta` against a baseline.
+"""Differential CSG fuzz: thousands of generated models, a candidate `schnapps` against a baseline.
 
-Every model is a seeded `Sculta-Pipe` script from one of four tiers:
+Every model is a seeded `Schnapps-Pipe` script from one of four tiers:
 
 * `analytic`: plates and discs with non-overlapping through holes, slots, blind pockets and
   bosses (flush, i.e. coplanar, or sunk), cut one by one or batched. Their exact volume is
@@ -14,12 +14,12 @@ Every model is a seeded `Sculta-Pipe` script from one of four tiers:
 * `chain`: 30..100 sequential milling edits (overlapping holes, slots, counterbores, side
   holes, bosses, pockets) on one part.
 
-Both builds run `sculta eval --strict --json`; per part the harness compares the strict status,
+Both builds run `schnapps eval --strict --json`; per part the harness compares the strict status,
 watertightness, non-manifold and boundary edges, genus, component count, volume, surface area and
 bounding box. Every `--det-every`-th model is also exported twice to `.glb` by the candidate to
 check byte-for-byte determinism.
 
-    python3 bench/csg_fuzz.py --baseline /path/to/main/sculta --n 10000 --jobs 4 --out /tmp/fuzz
+    python3 bench/csg_fuzz.py --baseline /path/to/main/schnapps --n 10000 --jobs 4 --out /tmp/fuzz
 """
 from __future__ import annotations
 
@@ -509,20 +509,20 @@ def one(args, i: int) -> dict:
             rec["det"] = h1 == h2
     if rec["cls"] != "match" or rec.get("oracle_new") is False or rec.get("invalid") or rec.get("det") is False:
         (args.out / "cases").mkdir(parents=True, exist_ok=True)
-        (args.out / "cases" / f"{i:05}_{sub}.sculta").write_text(code + "\n")
+        (args.out / "cases" / f"{i:05}_{sub}.schnapps").write_text(code + "\n")
     return rec
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--baseline", required=True)
-    ap.add_argument("--candidate", default=str(ROOT / "target" / "release" / "sculta"))
+    ap.add_argument("--candidate", default=str(ROOT / "target" / "release" / "schnapps"))
     ap.add_argument("--n", type=int, default=1000)
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--det-every", type=int, default=20)
-    ap.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "sculta_csg_fuzz")
+    ap.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "schnapps_csg_fuzz")
     ap.add_argument("--dump", type=int, help="print the script of model N and exit")
     args = ap.parse_args()
     if args.dump is not None:

@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "range" | "cut" | "add"; tools: number };
-const script = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const script = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, tools }) {
     const count = Math.floor(512 / tools) + 1;
     const points = Array.from({ length: count }, (_, i) => `(${i},0,0)`);

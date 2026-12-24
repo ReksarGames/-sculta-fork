@@ -5,22 +5,22 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 
-const cli = fileURLToPath(new URL("../bin/sculta.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/schnapps.mjs", import.meta.url));
 type Action = { op: "long" | "short" | "topic" | "literal"; command: "eval" | "render" };
 const help = host<string, Action, string>({
-  open: () => mkdtempSync(join(tmpdir(), "sculta-help-")),
+  open: () => mkdtempSync(join(tmpdir(), "schnapps-help-")),
   act(cwd, { op, command }) {
-    const native = process.env.SCULTA_TEST_CLI;
+    const native = process.env.SCHNAPPS_TEST_CLI;
     const flag = op === "short" ? "-h" : "--help";
     const args = op === "literal" ? ["eval", "--", "--help"]
-      : op === "topic" ? ["help", command] : [command, "missing.sculta", flag];
+      : op === "topic" ? ["help", command] : [command, "missing.schnapps", flag];
     if (op === "literal") writeFileSync(join(cwd, "--help"), "part = box(1,1,1)\n");
     const result = spawnSync(native || "node", native ? args : [cli, ...args],
       { cwd, input: "invalid(", encoding: "utf8", timeout: 10000 });
     if (result.error) throw result.error;
     if (result.status !== 0 || result.stderr) return result.stderr || "command failed";
     if (op === "literal") return result.stdout.includes("part:") ? "ok" : "ignored literal filename";
-    if (!result.stdout.startsWith("USAGE:\n  sculta " + command + " ")) return "missing focused help";
+    if (!result.stdout.startsWith("USAGE:\n  schnapps " + command + " ")) return "missing focused help";
     return result.stdout.includes("--camera ") === (!!native && command === "render")
       ? "ok" : "wrong camera availability";
   },

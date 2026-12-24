@@ -1,10 +1,10 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const delimiters = { parens: ["(", ")"], list: ["[", "]"], call: ["abs(", ")"] };
 type Action = { op: keyof typeof delimiters; depth: number };
-const script = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const script = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, depth }) {
     const [open, close] = delimiters[op];
     try {

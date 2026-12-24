@@ -1,5 +1,5 @@
 import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action =
   | { op: "extrude_plate"; shape: "fillet_hole" | "chamfer_slot" | "offset_poly"; h: number }
@@ -56,9 +56,9 @@ function plateScript(shape: "fillet_hole" | "chamfer_slot" | "offset_poly", h: n
   ].join("\n");
 }
 
-const session = host<ScultaSession, Action, Reply, Snap>({
+const session = host<SchnappsSession, Action, Reply, Snap>({
   async open() {
-    return (await loadSculta()).createSession();
+    return (await loadSchnapps()).createSession();
   },
   act(s, a) {
     if (a.op === "extrude_plate") {

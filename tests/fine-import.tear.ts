@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "obj" | "stl" | "rotate" };
 
-const scene = host<ScultaSession, Action, boolean | null>({
+const scene = host<SchnappsSession, Action, boolean | null>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.eval("plate = box(1,1,0.000004)", { strict: true });
     return s;
   },

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenCASCADE Technology (OCCT) external verification suite for Sculta analytic B-Rep STEP exports.
+"""OpenCASCADE Technology (OCCT) external verification suite for Schnapps analytic B-Rep STEP exports.
 
 Usage:
     # Run the full 18-part analytic CAD suite + XCAF colored assembly + 3 live OCCT B-Rep edits:
@@ -411,7 +411,7 @@ def inspect_step(path: Path, case: SuiteCase | None = None) -> bool:
     return passed
 
 
-def verify_xcaf_colored_assembly(sculta_bin: Path, work_dir: Path) -> bool:
+def verify_xcaf_colored_assembly(schnapps_bin: Path, work_dir: Path) -> bool:
     print("\n=== OpenCASCADE XCAF Colored Multi-Part Assembly Verification ===")
     script = """units("mm")
 base_plate = box(50, 30, 5)
@@ -431,14 +431,14 @@ steel_pin = cyl(5.8, 22, segs=32)
 """
     step_path = work_dir / "colored_assembly.step"
     res = subprocess.run(
-        [str(sculta_bin), "eval", "--strict", "--scene", "--out", str(step_path)],
+        [str(schnapps_bin), "eval", "--strict", "--scene", "--out", str(step_path)],
         input=script,
         text=True,
         capture_output=True,
         check=False,
     )
     if res.returncode != 0:
-        print(f"  FAIL: sculta eval exited {res.returncode}\n{res.stderr}")
+        print(f"  FAIL: schnapps eval exited {res.returncode}\n{res.stderr}")
         return False
 
     # 1. Verify BRepCheck validity of entire assembly
@@ -597,27 +597,27 @@ def run_downstream_occt_edits(sample_dir: Path) -> bool:
     return all_ok
 
 
-def resolve_sculta_bin(explicit: str | None) -> Path:
+def resolve_schnapps_bin(explicit: str | None) -> Path:
     if explicit:
         p = Path(explicit)
         if not p.exists():
-            raise FileNotFoundError(f"sculta binary not found at {p}")
+            raise FileNotFoundError(f"schnapps binary not found at {p}")
         return p
     repo_root = Path(__file__).resolve().parent.parent
     for cand in [
-        repo_root / "target" / "release" / "sculta",
-        repo_root / "target" / "debug" / "sculta",
+        repo_root / "target" / "release" / "schnapps",
+        repo_root / "target" / "debug" / "schnapps",
     ]:
         if cand.exists():
             return cand
-    on_path = shutil.which("sculta")
+    on_path = shutil.which("schnapps")
     if on_path:
         return Path(on_path)
-    raise FileNotFoundError("Could not locate sculta binary; build with `cargo build --release` or pass --sculta")
+    raise FileNotFoundError("Could not locate schnapps binary; build with `cargo build --release` or pass --schnapps")
 
 
-def run_suite(sculta_bin: Path, out_dir: Path | None) -> bool:
-    tmp_ctx = tempfile.TemporaryDirectory(prefix="sculta_occt_step_") if out_dir is None else None
+def run_suite(schnapps_bin: Path, out_dir: Path | None) -> bool:
+    tmp_ctx = tempfile.TemporaryDirectory(prefix="schnapps_occt_step_") if out_dir is None else None
     work_dir = Path(tmp_ctx.name) if tmp_ctx is not None else out_dir
     assert work_dir is not None
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -626,7 +626,7 @@ def run_suite(sculta_bin: Path, out_dir: Path | None) -> bool:
         all_ok = True
         for case in SUITE_CASES:
             step_path = work_dir / f"{case.name}.step"
-            cmd = [str(sculta_bin), "eval", "--strict", "--out", str(step_path)]
+            cmd = [str(schnapps_bin), "eval", "--strict", "--out", str(step_path)]
             if case.scene:
                 cmd.append("--scene")
             res = subprocess.run(
@@ -637,12 +637,12 @@ def run_suite(sculta_bin: Path, out_dir: Path | None) -> bool:
                 check=False,
             )
             if res.returncode != 0:
-                print(f"FAIL [{case.name}]: sculta eval exited {res.returncode}\n{res.stderr}")
+                print(f"FAIL [{case.name}]: schnapps eval exited {res.returncode}\n{res.stderr}")
                 all_ok = False
                 continue
             all_ok &= inspect_step(step_path, case=case)
 
-        all_ok &= verify_xcaf_colored_assembly(sculta_bin, work_dir)
+        all_ok &= verify_xcaf_colored_assembly(schnapps_bin, work_dir)
 
         if all_ok:
             all_ok &= run_downstream_occt_edits(work_dir)
@@ -655,10 +655,10 @@ def run_suite(sculta_bin: Path, out_dir: Path | None) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify Sculta STEP exports with OpenCASCADE (cadquery-ocp).")
+    parser = argparse.ArgumentParser(description="Verify Schnapps STEP exports with OpenCASCADE (cadquery-ocp).")
     parser.add_argument("files", nargs="*", type=Path, help="STEP files to validate")
     parser.add_argument("--suite", action="store_true", help="Generate and verify the 18-part analytic CAD suite + XCAF assembly + live OCCT edits")
-    parser.add_argument("--sculta", type=str, default=None, help="Path to sculta CLI binary (default: ./target/release/sculta)")
+    parser.add_argument("--schnapps", type=str, default=None, help="Path to schnapps CLI binary (default: ./target/release/schnapps)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Optional directory to keep generated suite STEP files")
     args = parser.parse_args()
 
@@ -667,8 +667,8 @@ def main() -> int:
 
     ok = True
     if args.suite:
-        sculta_bin = resolve_sculta_bin(args.sculta)
-        ok &= run_suite(sculta_bin, args.out_dir)
+        schnapps_bin = resolve_schnapps_bin(args.schnapps)
+        ok &= run_suite(schnapps_bin, args.out_dir)
 
     for path in args.files:
         ok &= inspect_step(path)

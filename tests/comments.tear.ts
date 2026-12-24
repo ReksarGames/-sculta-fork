@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaEngine } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsEngine } from "../lib/index.mjs";
 
 type Action = { dialect: "pipe" | "compact"; ending: string };
-const scene = host<ScultaEngine, Action, string>({
-  open: () => loadSculta(),
+const scene = host<SchnappsEngine, Action, string>({
+  open: () => loadSchnapps(),
   act(engine, { dialect, ending }) {
     const code = dialect === "pipe"
       ? 'p = box(7 // 2, 2, 1)\n# between steps\n | mat("tile #2")'

@@ -6,7 +6,7 @@ import { launch } from "./mcp-launch";
 
 type Action = { op: "flag" | "env"; inside: boolean };
 const paths = host<string, Action, string>({
-  open: () => mkdtempSync(join(tmpdir(), "sculta-relative-")),
+  open: () => mkdtempSync(join(tmpdir(), "schnapps-relative-")),
   async act(dir, { op, inside }) {
     const first = join(dir, "first");
     const second = join(dir, "second");
@@ -15,7 +15,7 @@ const paths = host<string, Action, string>({
     mkdirSync(sub, { recursive: true });
     const cwd = inside ? sub : dir;
     const args = op === "flag" ? ["--root", first, "--root", second] : [];
-    const env = op === "env" ? { SCULTA_MCP_ROOT: [first, second].join(delimiter) } : {};
+    const env = op === "env" ? { SCHNAPPS_MCP_ROOT: [first, second].join(delimiter) } : {};
     const { ok } = await launch(cwd, [...args, "--log", "log.jsonl"], [
       ["eval", { code: "p = box(1,1,1)", out: ["p.glb"] }],
       ["eval", { code: 'q = load("p.glb")' }],

@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 import { pixels } from "./preview-png";
 
 type Action = { op: "panels"; angle: number; offset: number };
 
-const preview = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const preview = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { angle, offset }) {
     const panel = `box(1,0.1,1) | rot(${angle},0,0)`;
     s.eval(`

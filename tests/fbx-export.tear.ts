@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "part" | "scene"; ext: "fbx" | "FBX" | "abc" };
-const exporter = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const exporter = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, ext }) {
     s.eval("p = box(1,2,3)");
     const write = op === "scene" ? s.exportSceneBytes.bind(s) : s.exportBytes.bind(s);

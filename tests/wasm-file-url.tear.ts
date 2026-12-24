@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta } from "../lib/index.mjs";
+import { loadSchnapps } from "../lib/index.mjs";
 
-const url = new URL("../wasm/sculta.wasm", import.meta.url);
+const url = new URL("../wasm/schnapps.wasm", import.meta.url);
 const sources = { path: fileURLToPath(url), url, href: url.href };
 type Action = { op: keyof typeof sources };
 
@@ -10,7 +10,7 @@ const loader = host<undefined, Action, boolean>({
   open: () => undefined,
   async act(_, { op }) {
     try {
-      return (await loadSculta(sources[op], { fresh: true })).spec().includes("Sculta-Pipe");
+      return (await loadSchnapps(sources[op], { fresh: true })).spec().includes("Schnapps-Pipe");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw error;

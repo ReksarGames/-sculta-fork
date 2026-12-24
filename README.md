@@ -1,14 +1,14 @@
-# Sculta
+# Schnapps
 
 **A ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D polyhedral modeling engine built for AI agents — CLI, WASM, and MCP server.**
 
 <p align="center">
-  <img src="assets/readme_hero.png" alt="Sculta — Pure-Rust Rewrite of Headless Blender for AI Agents" width="100%" />
+  <img src="assets/readme_hero.png" alt="Schnapps — Pure-Rust Rewrite of Headless Blender for AI Agents" width="100%" />
 </p>
 
-Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview workflow for AI agents with a single pure-Rust binary—trading the 953 MB desktop stack and brittle `bpy` scripting for a compact declarative pipe language (`Sculta-Pipe`), semantic edge/face selectors, strict-by-default manifold CSG booleans, transactional snapshots, and a built-in zero-GPU studio renderer.
+Schnapps replaces headless Blender's 3D mesh modeling, boolean, and studio-preview workflow for AI agents with a single pure-Rust binary—trading the 953 MB desktop stack and brittle `bpy` scripting for a compact declarative pipe language (`Schnapps-Pipe`), semantic edge/face selectors, strict-by-default manifold CSG booleans, transactional snapshots, and a built-in zero-GPU studio renderer.
 
-| Metric | Stock Headless Blender 5.3 (`bpy`) | **Sculta** | Improvement |
+| Metric | Stock Headless Blender 5.3 (`bpy`) | **Schnapps** | Improvement |
 |---|---:|---:|---:|
 | **Cold-Start Eval + GLB Export** | 1,306.8 ms | **15.3 ms** 8-model suite (`3.9 ms` batch flange) | **~77×–89× faster** |
 | **Completion Tokens (12-model avg)** | 294,661 total | **84,551 total** | **3.49× fewer** (up to **15.5×**) |
@@ -21,12 +21,12 @@ Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview
 
 ## Features
 
-- **Declarative `Sculta-Pipe` Language:** Chain primitives and ops cleanly (`box | bevel | shell | cut`) with semantic selectors (`vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `top`, `sides`)—zero fragile integer vertex indices.
-- **Fast, Watertight Pure-Rust Kernel:** Double-precision polyhedral mesh kernel (watertight manifold polygons/triangles), BVH-localized booleans with automatic batch chunking & fallback for multi-hole patterns, **2D parametric sketch primitives & planar-arrangement 2D booleans** (`rect2d`, `circle2d`, `ellipse2d`, `slot2d`, `regpoly2d`, `fillet2d`, `chamfer2d`, `offset2d`, `union2d`, `cut2d`, `intersect2d` → `extrude2d`), **C¹ smooth SDF boolean blending** (`smooth_add`, `smooth_cut`, `smooth_intersect` — "fillet any boolean" with guaranteed `WT=ok NM=0 B=0` and material preservation), **topology-preserving mesh healing** (`| repair()` & `sculta convert --repair` welding, T-junction splitting, non-manifold pruning, winding fix & hole capping without destroying sharp CAD edges), Link-Condition coplanar mesh simplification, ring-preserving bevels, shell/solidify, crease-aware Catmull-Clark subsurf, `pipe`, `loft` (`segs` 8..128), helical `thread`, `sweep`, `text3d`, and `pattern_linear`/`pattern_radial`.
-- **Declarative `assert` Spatial & Kinematic Contracts, Feature Queries & Deterministic Lint:** Relational placement (`| on(base)`, `| align(axis, min|center|max, val)`), inline **`assert <expr> [, "msg"]`** contracts (`== != < <= > >=`, auto-rolling back with exact delta diagnostics and CLI exit code `3`), BVH-accelerated 3D `clearance(a, b)`, stateless articulation sweeps (**`swing_clear`**, **`slide_clear`**), **`grounded(part, z=0)`**, **`connected([part])`**, 2D `section(part, z)` / `section_loops` / `section_area`, `volume` / `size_x/y/z`, deterministic `features(part)` geometric fact extraction (planes, bores/bosses, symmetry, `min`/`p01`/`med` wall thickness — cached lazily per part and available via `sculta inspect <mesh>` or MCP `inspect(part=...)`), Euler genus (`g`) diagnostics, and `sculta lint` / `--critique` / MCP `inspect({ lint: true })` (zero-ML-weight craftsmanship checks + pairwise assembly contact graph: `INTERSECTING`, `CONTACT`, `NEAR_GAP`, `DISJOINT`; emits 0 extra tokens on clean builds).
-- **Zero-GPU Rendering & Blueprints:** Built-in 4-view (`quad`) or single-view (`front|back|right|left|top|iso`) studio PNG renderer with branchless SSAO-lite + depth silhouettes + L1-streaming pure-Rust Deflate compression (`~20–75 KB` PNG in ~2.8 ms), **diagnostic render modes** (`--mode shaded|section|wire|scale` — mid-plane hatched cutaway, matte clay wireframe overlay, and orthographic ruler ticks + scale bar), plus dimensioned 1200×900 vector SVG technical blueprints (`sculta draw`).
-- **Universal 3D & 2D↔3D Format Converter, Import & Export:** Pure-Rust, zero-new-dependency import and conversion across **20 formats**: `.glb`, `.gltf` (embedded data URIs & external `.bin`), `.obj` (multi-part `o`/`g`), `.stl` (binary & ASCII), `.3mf` (OPC ZIP with Store & DEFLATE, `model/@unit`, components, transforms & materials), `.ply` (ASCII, binary LE/BE & colors), `.off` (`OFF`/`COFF`/`NOFF`/`4OFF`), `.usda` (OpenUSD ASCII with Xform hierarchy & `metersPerUnit`), `.usdz` (Apple AR / Quick Look 64-byte-aligned uncompressed ZIP), `.dae` (Collada 1.4/1.5), `.amf` (plain XML & ZIP), `.x3d`, `.wrl` (VRML 2.0/97), `.fbx` (pure-Rust Binary v7100–v7700+ & ASCII importer; optional Blender bridge for `.fbx` export & `.blend` import), `.vox` (MagicaVoxel v150 import & voxelizer export via `--voxel-res`), `.dxf` & `.svg` (2D profile → watertight 3D extrusion with hole nesting via `--extrude`, 3D → 2D cross-section cut paths via `--section`, plus 3D `.dxf` `3DFACE` and orthographic `.svg` blueprints), `.sculta` scripts as converter inputs, `.step`/`.stp` (analytic B-Rep AP214 export in core + STEP import/convert via `sculta-cad convert`), `.png` studio previews, and `.blend` via local Blender bridge (see the [format matrix](docs/reference/language-and-formats.md#export-and-import-formats)). Includes automatic unit scaling (`--from-unit`/`--to-unit`), Y-up ↔ Z-up axis conversion (`--from-up`/`--to-up`), `--ascii` STL/PLY output, pivot/smoothing defaults, multi-part preservation (`--merge` to combine), and topology-preserving QEM decimation (`| decimate(0.5)`). Declare your model unit with `units("mm")` (or `sculta eval --unit mm`; default metres) and unit-bearing formats carry it automatically (see [what survives a `.glb` round trip](docs/reference/language-and-formats.md#what-survives-a-glb-import--export-round-trip)).
-- **Optional Headless Server (`sculta-server`):** Separate opt-in HTTP/1.1 worker crate (`cargo build --release -p sculta-server`, compact static binary, `< 5 MB` scratch `Dockerfile`) with zero impact on the core `sculta` CLI, `sculta-mcp`, or `sculta` npm/WASM bundle.
+- **Declarative `Schnapps-Pipe` Language:** Chain primitives and ops cleanly (`box | bevel | shell | cut`) with semantic selectors (`vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `top`, `sides`)—zero fragile integer vertex indices.
+- **Fast, Watertight Pure-Rust Kernel:** Double-precision polyhedral mesh kernel (watertight manifold polygons/triangles), BVH-localized booleans with automatic batch chunking & fallback for multi-hole patterns, **2D parametric sketch primitives & planar-arrangement 2D booleans** (`rect2d`, `circle2d`, `ellipse2d`, `slot2d`, `regpoly2d`, `fillet2d`, `chamfer2d`, `offset2d`, `union2d`, `cut2d`, `intersect2d` → `extrude2d`), **C¹ smooth SDF boolean blending** (`smooth_add`, `smooth_cut`, `smooth_intersect` — "fillet any boolean" with guaranteed `WT=ok NM=0 B=0` and material preservation), **topology-preserving mesh healing** (`| repair()` & `schnapps convert --repair` welding, T-junction splitting, non-manifold pruning, winding fix & hole capping without destroying sharp CAD edges), Link-Condition coplanar mesh simplification, ring-preserving bevels, shell/solidify, crease-aware Catmull-Clark subsurf, `pipe`, `loft` (`segs` 8..128), helical `thread`, `sweep`, `text3d`, and `pattern_linear`/`pattern_radial`.
+- **Declarative `assert` Spatial & Kinematic Contracts, Feature Queries & Deterministic Lint:** Relational placement (`| on(base)`, `| align(axis, min|center|max, val)`), inline **`assert <expr> [, "msg"]`** contracts (`== != < <= > >=`, auto-rolling back with exact delta diagnostics and CLI exit code `3`), BVH-accelerated 3D `clearance(a, b)`, stateless articulation sweeps (**`swing_clear`**, **`slide_clear`**), **`grounded(part, z=0)`**, **`connected([part])`**, 2D `section(part, z)` / `section_loops` / `section_area`, `volume` / `size_x/y/z`, deterministic `features(part)` geometric fact extraction (planes, bores/bosses, symmetry, `min`/`p01`/`med` wall thickness — cached lazily per part and available via `schnapps inspect <mesh>` or MCP `inspect(part=...)`), Euler genus (`g`) diagnostics, and `schnapps lint` / `--critique` / MCP `inspect({ lint: true })` (zero-ML-weight craftsmanship checks + pairwise assembly contact graph: `INTERSECTING`, `CONTACT`, `NEAR_GAP`, `DISJOINT`; emits 0 extra tokens on clean builds).
+- **Zero-GPU Rendering & Blueprints:** Built-in 4-view (`quad`) or single-view (`front|back|right|left|top|iso`) studio PNG renderer with branchless SSAO-lite + depth silhouettes + L1-streaming pure-Rust Deflate compression (`~20–75 KB` PNG in ~2.8 ms), **diagnostic render modes** (`--mode shaded|section|wire|scale` — mid-plane hatched cutaway, matte clay wireframe overlay, and orthographic ruler ticks + scale bar), plus dimensioned 1200×900 vector SVG technical blueprints (`schnapps draw`).
+- **Universal 3D & 2D↔3D Format Converter, Import & Export:** Pure-Rust, zero-new-dependency import and conversion across **20 formats**: `.glb`, `.gltf` (embedded data URIs & external `.bin`), `.obj` (multi-part `o`/`g`), `.stl` (binary & ASCII), `.3mf` (OPC ZIP with Store & DEFLATE, `model/@unit`, components, transforms & materials), `.ply` (ASCII, binary LE/BE & colors), `.off` (`OFF`/`COFF`/`NOFF`/`4OFF`), `.usda` (OpenUSD ASCII with Xform hierarchy & `metersPerUnit`), `.usdz` (Apple AR / Quick Look 64-byte-aligned uncompressed ZIP), `.dae` (Collada 1.4/1.5), `.amf` (plain XML & ZIP), `.x3d`, `.wrl` (VRML 2.0/97), `.fbx` (pure-Rust Binary v7100–v7700+ & ASCII importer; optional Blender bridge for `.fbx` export & `.blend` import), `.vox` (MagicaVoxel v150 import & voxelizer export via `--voxel-res`), `.dxf` & `.svg` (2D profile → watertight 3D extrusion with hole nesting via `--extrude`, 3D → 2D cross-section cut paths via `--section`, plus 3D `.dxf` `3DFACE` and orthographic `.svg` blueprints), `.schnapps` scripts as converter inputs, `.step`/`.stp` (analytic B-Rep AP214 export in core + STEP import/convert via `schnapps-cad convert`), `.png` studio previews, and `.blend` via local Blender bridge (see the [format matrix](docs/reference/language-and-formats.md#export-and-import-formats)). Includes automatic unit scaling (`--from-unit`/`--to-unit`), Y-up ↔ Z-up axis conversion (`--from-up`/`--to-up`), `--ascii` STL/PLY output, pivot/smoothing defaults, multi-part preservation (`--merge` to combine), and topology-preserving QEM decimation (`| decimate(0.5)`). Declare your model unit with `units("mm")` (or `schnapps eval --unit mm`; default metres) and unit-bearing formats carry it automatically (see [what survives a `.glb` round trip](docs/reference/language-and-formats.md#what-survives-a-glb-import--export-round-trip)).
+- **Optional Headless Server (`schnapps-server`):** Separate opt-in HTTP/1.1 worker crate (`cargo build --release -p schnapps-server`, compact static binary, `< 5 MB` scratch `Dockerfile`) with zero impact on the core `schnapps` CLI, `schnapps-mcp`, or `schnapps` npm/WASM bundle.
 
 ---
 
@@ -35,7 +35,7 @@ Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview
 ### Option 1 — Zero-Install via npm (Cross-Platform WASM)
 
 ```bash
-npx -y sculta-3d eval --strict --out flange.glb --render flange.png --draw flange.svg <<'EOF'
+npx -y schnapps-3d eval --strict --out flange.glb --render flange.png --draw flange.svg <<'EOF'
 flange = box(4, 2, 0.4)
   | mat("brushed_steel", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)
   | cut(cyl(0.5, 1))
@@ -49,10 +49,10 @@ EOF
 Requires Rust 1.82+ (for `mise` users, run `mise trust && mise install` first):
 
 ```bash
-git clone https://github.com/wrong-nebula/sculta.git
-cd sculta
+git clone https://github.com/wrong-nebula/schnapps.git
+cd schnapps
 cargo build --release
-./target/release/sculta eval --strict --out flange.glb --render flange.png --draw flange.svg <<'EOF'
+./target/release/schnapps eval --strict --out flange.glb --render flange.png --draw flange.svg <<'EOF'
 flange = box(4, 2, 0.4)
   | mat("brushed_steel", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)
   | cut(cyl(0.5, 1))
@@ -71,11 +71,11 @@ EOF
 
 For smaller shaded previews, build the CLI and MCP server with a C11 compiler
 on macOS or Linux (ARM64 or x86-64). The build uses the included
-[fastlibjpeg source](crates/sculta-core/vendor/fastlibjpeg/README.md).
+[fastlibjpeg source](crates/schnapps-core/vendor/fastlibjpeg/README.md).
 
 ```bash
-cargo build --locked --release --features jpeg -p sculta-cli -p sculta-mcp
-echo 'part = sphere(1)' | ./target/release/sculta render --out preview.jpg --view iso
+cargo build --locked --release --features jpeg -p schnapps-cli -p schnapps-mcp
+echo 'part = sphere(1)' | ./target/release/schnapps render --out preview.jpg --view iso
 ```
 
 Use `.jpg` or `.jpeg` in CLI preview paths, MCP `eval.out` or MCP `export`.
@@ -85,57 +85,57 @@ Default builds and WebAssembly retain the existing PNG renderer.
 
 ## For AI Agents
 
-Sculta is designed for drop-in agent use via **MCP**, **CLI**, **Agent Skills**, or **GBNF constrained decoding**:
+Schnapps is designed for drop-in agent use via **MCP**, **CLI**, **Agent Skills**, or **GBNF constrained decoding**:
 
-- **Let your coding agent set Sculta up:** paste into Claude Code, Codex, Cursor, or Antigravity:
+- **Let your coding agent set Schnapps up:** paste into Claude Code, Codex, Cursor, or Antigravity:
   ```text
-  Run `curl -fsSL https://raw.githubusercontent.com/wrong-nebula/sculta/main/docs/agent-setup.md`, read all of it, and set up Sculta for me.
+  Run `curl -fsSL https://raw.githubusercontent.com/wrong-nebula/schnapps/main/docs/agent-setup.md`, read all of it, and set up Schnapps for me.
   ```
 - **Agent setup runbook:** [`docs/agent-setup.md`](docs/agent-setup.md)
-- **LLM Agent Skill:** [`skills/sculta/SKILL.md`](skills/sculta/SKILL.md) (`npx skills add wrong-nebula/sculta`)
+- **LLM Agent Skill:** [`skills/schnapps/SKILL.md`](skills/schnapps/SKILL.md) (`npx skills add wrong-nebula/schnapps`)
 - **Machine-readable index:** [`llms.txt`](llms.txt)
 - **Full agent integration guide:** [`AGENTS.md`](AGENTS.md)
 - **Export an assembly:** [Keep two named parts in one GLB with the CLI or MCP](AGENTS.md#export-two-named-parts-in-one-glb).
-- **Constrained-decoding grammar:** [`grammar/sculta_pipe.gbnf`](grammar/sculta_pipe.gbnf) (`sculta spec --gbnf`)
+- **Constrained-decoding grammar:** [`grammar/schnapps_pipe.gbnf`](grammar/schnapps_pipe.gbnf) (`schnapps spec --gbnf`)
 
 ### Cross-engine goal planner
 
-Use a single Sculta producer for a CAD export, or pass its mesh directly to a conditioner or renderer. The standalone [Goal Planner (`wrong-nebula/planner`)](https://github.com/wrong-nebula/planner) works backward from requested outputs across all six engines with parallel waves, persistent MCP worker pools, and early-cutoff SHA-256 caching. Rigid assembly is one available recipe. [Goal planner guide](https://github.com/wrong-nebula/sculta/blob/main/examples/goal-planner/README.md)
+Use a single Schnapps producer for a CAD export, or pass its mesh directly to a conditioner or renderer. The standalone [Goal Planner (`wrong-nebula/planner`)](https://github.com/wrong-nebula/planner) works backward from requested outputs across all six engines with parallel waves, persistent MCP worker pools, and early-cutoff SHA-256 caching. Rigid assembly is one available recipe. [Goal planner guide](https://github.com/wrong-nebula/schnapps/blob/main/examples/goal-planner/README.md)
 
-Available engines include [Clipen](https://github.com/wrong-nebula/clipen) for 2D vector CAD, Sculta for 3D geometry and CAD export, [Hullyeah](https://github.com/wrong-nebula/hullyeah) for pure-quad retopology, UV/PBR baking, mesh conditioning and collision hulls, [BoneDry](https://github.com/wrong-nebula/bonedry) for rigging and animation, [Jolteon](https://github.com/wrong-nebula/jolteon) for lighting and rendering, and [RootCause](https://github.com/wrong-nebula/sculta/blob/main/examples/goal-planner/README.md#rootcause-environments) for procedural terrain and flora.
+Available engines include [Clipen](https://github.com/wrong-nebula/clipen) for 2D vector CAD, Schnapps for 3D geometry and CAD export, [Hullyeah](https://github.com/wrong-nebula/hullyeah) for pure-quad retopology, UV/PBR baking, mesh conditioning and collision hulls, [BoneDry](https://github.com/wrong-nebula/bonedry) for rigging and animation, [Jolteon](https://github.com/wrong-nebula/jolteon) for lighting and rendering, and [RootCause](https://github.com/wrong-nebula/schnapps/blob/main/examples/goal-planner/README.md#rootcause-environments) for procedural terrain and flora.
 
-### MCP Server Setup (`sculta-mcp` / `npx -p sculta-3d sculta-mcp`)
+### MCP Server Setup (`schnapps-mcp` / `npx -p schnapps-3d schnapps-mcp`)
 
-Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o200k` tokens** total, with fused `eval(out=[])`, batched `export(paths=[])`, named `view`, `inspect(part/lint)`, delta-first `observe()`, staleness `sync:`, and opt-in `--log` JSONL session journaling across native & WASM) to any MCP client:
+Add Schnapps's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o200k` tokens** total, with fused `eval(out=[])`, batched `export(paths=[])`, named `view`, `inspect(part/lint)`, delta-first `observe()`, staleness `sync:`, and opt-in `--log` JSONL session journaling across native & WASM) to any MCP client:
 
 ```json
 {
   "mcpServers": {
-    "sculta": {
+    "schnapps": {
       "command": "npx",
-      "args": ["-y", "-p", "sculta-3d", "sculta-mcp", "--root", "/path/to/project"]
+      "args": ["-y", "-p", "schnapps-3d", "schnapps-mcp", "--root", "/path/to/project"]
     }
   }
 }
 ```
-> `--root` (repeatable, or `SCULTA_MCP_ROOT`) confines `eval.out`, `export`, and `load()` to your project folder — recommended whenever an agent reads untrusted content.
+> `--root` (repeatable, or `SCHNAPPS_MCP_ROOT`) confines `eval.out`, `export`, and `load()` to your project folder — recommended whenever an agent reads untrusted content.
 
 Or invoke directly from any shell-capable agent:
 ```bash
-sculta spec                                                # ~485-token language reference
-sculta eval --strict --critique --out out.glb script.sculta # transactional eval + 0-tok clean critique
-sculta inspect part.usdz                                   # invariants + compiled CAD facts (17 mesh/2D formats)
-sculta convert in.fbx -o out.glb,out.usdz,out.step,preview.png # universal 20-format converter (units, Y/Z-up, 2D↔3D, voxel)
-sculta convert logo.svg --extrude 5 -o sign.3mf            # 2D SVG/DXF → watertight 3D extrusion (with holes)
-sculta-cad convert part.step -o part.glb,part.usdz,cut.dxf --section 0 # STEP AP214 → any format or 2D cut path
-sculta lint --json script.sculta                            # Layer A geometric lint + contact graph
-sculta render --mode section --out cutaway.png script.sculta # diagnostic modes: shaded|section|wire|scale
-sculta spec --topic stdlib                                  # lazy mechanical macro catalog (0 base-schema tokens)
-sculta draw --out blueprint.svg script.sculta               # dimensioned vector engineering blueprint
+schnapps spec                                                # ~485-token language reference
+schnapps eval --strict --critique --out out.glb script.schnapps # transactional eval + 0-tok clean critique
+schnapps inspect part.usdz                                   # invariants + compiled CAD facts (17 mesh/2D formats)
+schnapps convert in.fbx -o out.glb,out.usdz,out.step,preview.png # universal 20-format converter (units, Y/Z-up, 2D↔3D, voxel)
+schnapps convert logo.svg --extrude 5 -o sign.3mf            # 2D SVG/DXF → watertight 3D extrusion (with holes)
+schnapps-cad convert part.step -o part.glb,part.usdz,cut.dxf --section 0 # STEP AP214 → any format or 2D cut path
+schnapps lint --json script.schnapps                            # Layer A geometric lint + contact graph
+schnapps render --mode section --out cutaway.png script.schnapps # diagnostic modes: shaded|section|wire|scale
+schnapps spec --topic stdlib                                  # lazy mechanical macro catalog (0 base-schema tokens)
+schnapps draw --out blueprint.svg script.schnapps               # dimensioned vector engineering blueprint
 ```
 
 When a Boolean result depends on shifting the tool, strict evaluation rolls back
-with `SCULTA_BOOLEAN_APPROXIMATE`. The CLI defaults to strict mode, exits with
+with `SCHNAPPS_BOOLEAN_APPROXIMATE`. The CLI defaults to strict mode, exits with
 code 3 and writes no output for that operation.
 
 Use `--no-strict` or a session with `strict: false` to inspect the result. The
@@ -153,52 +153,52 @@ observation from `session.eval(code, { strict: false })` before calling
 
 ---
 
-## Universal 3D & 2D↔3D Converter (`sculta convert` & `sculta-cad convert`)
+## Universal 3D & 2D↔3D Converter (`schnapps convert` & `schnapps-cad convert`)
 
-Sculta doubles as a **pure-Rust, zero-new-dependency universal 3D & 2D↔3D converter** across **20 formats** with automatic unit scaling (`--from-unit`/`--to-unit`), Y-up ↔ Z-up axis conversion (`--from-up`/`--to-up`), multi-part scene & group preservation (`--merge` to combine), topology-preserving mesh healing (`--repair`), ASCII/binary selection (`--ascii`/`--binary`), single-pass multi-output (`-o a,b,c`), and automatic parent-directory creation.
+Schnapps doubles as a **pure-Rust, zero-new-dependency universal 3D & 2D↔3D converter** across **20 formats** with automatic unit scaling (`--from-unit`/`--to-unit`), Y-up ↔ Z-up axis conversion (`--from-up`/`--to-up`), multi-part scene & group preservation (`--merge` to combine), topology-preserving mesh healing (`--repair`), ASCII/binary selection (`--ascii`/`--binary`), single-pass multi-output (`-o a,b,c`), and automatic parent-directory creation.
 
 | Category | Formats | Notes |
 |---|---|---|
 | **Web, Engines & Apple AR** | `.glb`, `.gltf`, `.usda`, `.usdz`, `.x3d`, `.wrl` | PBR materials, node/Xform hierarchies, 64-byte-aligned uncompressed Apple USDZ |
 | **3D Printing & Meshes** | `.3mf`, `.stl`, `.obj`, `.ply`, `.off`, `.amf` | Multi-object OPC ZIP `.3mf`, binary/ASCII `.stl` & `.ply`, plain/ZIP `.amf` |
 | **DCC & Voxels** | `.fbx`, `.dae`, `.vox`, `.blend` | Pure-Rust Binary (v7100–7700+, zlib, `PreRotation`, materials) & ASCII `.fbx` import; Collada 1.4/1.5; full-color MagicaVoxel `.vox` (`--voxel-res 4..=128`); optional local Blender bridge (`BLENDER_BIN`) for `.blend` ↔ `.fbx` |
-| **CAD, 2D Vector & Previews** | `.step`/`.stp`, `.dxf`, `.svg`, `.png`, `.sculta` | Analytic B-Rep `.step` export + `sculta-cad convert` STEP import; 2D `.dxf` (with bulge arcs) & `.svg` (with `A`/`S`/`T` & `<g transform>`) → watertight 3D extrusion (`--extrude`); 3D → 2D cross-sections (`--section <z>`); 3D `.dxf` `3DFACE`, `.svg` blueprints & `.png` studio renders |
+| **CAD, 2D Vector & Previews** | `.step`/`.stp`, `.dxf`, `.svg`, `.png`, `.schnapps` | Analytic B-Rep `.step` export + `schnapps-cad convert` STEP import; 2D `.dxf` (with bulge arcs) & `.svg` (with `A`/`S`/`T` & `<g transform>`) → watertight 3D extrusion (`--extrude`); 3D → 2D cross-sections (`--section <z>`); 3D `.dxf` `3DFACE`, `.svg` blueprints & `.png` studio renders |
 
 ```bash
 # Multi-output single pass (convert once to web, Apple AR, CAD, and studio PNG)
-sculta convert model.fbx -o web/model.glb,ar/model.usdz,cad/model.step,preview.png
+schnapps convert model.fbx -o web/model.glb,ar/model.usdz,cad/model.step,preview.png
 
 # Unit + axis conversion with ASCII STL/PLY output
-sculta convert --from-unit in --to-unit mm --from-up y --ascii part.obj part_mm.stl
+schnapps convert --from-unit in --to-unit mm --from-up y --ascii part.obj part_mm.stl
 
 # 2D SVG / DXF profile -> watertight 3D solid (automatic hole nesting)
-sculta convert logo.svg --extrude 5 -o sign.3mf,sign.glb
+schnapps convert logo.svg --extrude 5 -o sign.3mf,sign.glb
 
 # 3D CAD STEP AP214 -> any format + 2D laser/CNC DXF cross-section at Z=0
-sculta-cad convert flange.step -o flange.glb,flange.usdz,cut_z0.dxf --section 0
+schnapps-cad convert flange.step -o flange.glb,flange.usdz,cut_z0.dxf --section 0
 
-# Convert a Sculta-Pipe script or voxelize any mesh into full-color MagicaVoxel .vox
-sculta convert part.sculta -o part.usdz,part.vox --voxel-res 48
+# Convert a Schnapps-Pipe script or voxelize any mesh into full-color MagicaVoxel .vox
+schnapps convert part.schnapps -o part.usdz,part.vox --voxel-res 48
 ```
 
 See the full [CLI reference](docs/reference/cli.md#convert) and [format matrix](docs/reference/language-and-formats.md#export-and-import-formats).
 
 ---
 
-## npm Package (`sculta-3d`)
+## npm Package (`schnapps-3d`)
 
-[![npm version](https://img.shields.io/npm/v/sculta-3d?color=7ae08c&label=npm%20sculta-3d)](https://www.npmjs.com/package/sculta-3d)
+[![npm version](https://img.shields.io/npm/v/schnapps-3d?color=7ae08c&label=npm%20schnapps-3d)](https://www.npmjs.com/package/schnapps-3d)
 
-Install or run Sculta's zero-dependency WebAssembly engine directly from npm ([**npmjs.com/package/sculta-3d**](https://www.npmjs.com/package/sculta-3d)) on macOS, Linux, Windows, or in JavaScript/TypeScript:
+Install or run Schnapps's zero-dependency WebAssembly engine directly from npm ([**npmjs.com/package/schnapps-3d**](https://www.npmjs.com/package/schnapps-3d)) on macOS, Linux, Windows, or in JavaScript/TypeScript:
 
 ```bash
-npm install sculta-3d          # JS/TS ESM + WASM library + CLI + MCP server
-npx -y sculta-3d eval --strict --out part.glb script.sculta
-npx -y -p sculta-3d sculta-mcp  # stdio MCP server
+npm install schnapps-3d          # JS/TS ESM + WASM library + CLI + MCP server
+npx -y schnapps-3d eval --strict --out part.glb script.schnapps
+npx -y -p schnapps-3d schnapps-mcp  # stdio MCP server
 ```
 
 ```js
-import { evalPipe, exportMesh, renderPng } from "sculta-3d";
+import { evalPipe, exportMesh, renderPng } from "schnapps-3d";
 
 const obs = await evalPipe(`flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))`, { strict: true });
 const glb = await exportMesh(`flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))`, "glb");
@@ -213,43 +213,43 @@ on a single part or the full scene (`scene: true`).
 
 ### Native Binaries (Linux, macOS, Windows)
 
-Starting with v0.4.7, the installers verify the archive’s SHA-256 checksum and install `sculta` and `sculta-mcp` without Rust or Node.
+Starting with v0.4.7, the installers verify the archive’s SHA-256 checksum and install `schnapps` and `schnapps-mcp` without Rust or Node.
 
 ```bash
 # Linux (x86_64/aarch64, static musl) and macOS (Apple Silicon/Intel) → ~/.local/bin
-curl -fsSL https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wrong-nebula/schnapps/main/scripts/install.sh | sh
 ```
 
 ```powershell
-# Windows x64 → %LOCALAPPDATA%\sculta\bin
-irm https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.ps1 | iex
+# Windows x64 → %LOCALAPPDATA%\schnapps\bin
+irm https://raw.githubusercontent.com/wrong-nebula/schnapps/main/scripts/install.ps1 | iex
 ```
 
-Or download the archive yourself from [Releases](https://github.com/wrong-nebula/sculta/releases/latest): `sculta-linux-{x86_64,aarch64}-musl.tar.gz`, `sculta-macos-{aarch64,x86_64}.tar.gz`, `sculta-windows-x86_64.zip` (plus matching `sculta-server-*` archives).
+Or download the archive yourself from [Releases](https://github.com/wrong-nebula/schnapps/releases/latest): `schnapps-linux-{x86_64,aarch64}-musl.tar.gz`, `schnapps-macos-{aarch64,x86_64}.tar.gz`, `schnapps-windows-x86_64.zip` (plus matching `schnapps-server-*` archives).
 
 > [!WARNING]
-> **Official downloads only:** Sculta is distributed **exclusively** via [GitHub Releases (`wrong-nebula/sculta`)](https://github.com/wrong-nebula/sculta/releases), [`sculta-3d` on npm](https://www.npmjs.com/package/sculta-3d), and building from this repository. Unofficial third-party download sites (such as `sculta.cc`) are **not affiliated** with Sculta — do not run executables from them. Always verify archive SHA-256 checksums against GitHub Releases. See [`SECURITY.md`](SECURITY.md) for security reporting and verification details.
+> **Official downloads only:** Schnapps is distributed **exclusively** via [GitHub Releases (`wrong-nebula/schnapps`)](https://github.com/wrong-nebula/schnapps/releases), [`schnapps-3d` on npm](https://www.npmjs.com/package/schnapps-3d), and building from this repository. Unofficial third-party download sites (such as `schnapps.cc`) are **not affiliated** with Schnapps — do not run executables from them. Always verify archive SHA-256 checksums against GitHub Releases. See [`SECURITY.md`](SECURITY.md) for security reporting and verification details.
 
 ---
 
-## Where Sculta Runs (Edge, Cloud, Agent VMs & Air-Gapped Sandboxes)
+## Where Schnapps Runs (Edge, Cloud, Agent VMs & Air-Gapped Sandboxes)
 
-Because `wasm/sculta.wasm` is a **~0.8 MB zero-import WebAssembly module** (zero WASI, zero top-level `node:*` imports) and the static Linux builds are **~1.3 MB LTO `musl` binaries** (no GPU, ~6–14 MB RAM), Sculta runs almost anywhere:
+Because `wasm/schnapps.wasm` is a **~0.8 MB zero-import WebAssembly module** (zero WASI, zero top-level `node:*` imports) and the static Linux builds are **~1.3 MB LTO `musl` binaries** (no GPU, ~6–14 MB RAM), Schnapps runs almost anywhere:
 
 | Environment | Providers / Runtimes | How to Run |
 |---|---|---|
-| **Edge & Browsers** | Cloudflare Workers, Vercel Edge, Netlify Edge, Deno Deploy, Supabase Edge Functions, Fastly Compute, Chrome/Safari/Firefox | Zero-boilerplate on Cloudflare Workers (`workerd` auto-imports `sculta.wasm`); `sculta-3d/edge` + `sculta-3d/sculta.wasm` (or `fetch()`) everywhere else |
-| **Serverless & Containers** | AWS Lambda (`x86_64` & Graviton `aarch64`), ECS/Fargate, App Runner, Cloudflare Containers, Google Cloud Run, Fly.io, Azure, Railway, Render | `npm install sculta-3d` on Node runtimes, static `musl` binary, or the `< 5 MB` `FROM scratch` [`Dockerfile`](Dockerfile) (`sculta-server`) |
-| **Agent VMs & Notebooks** | `boat.dev`, Modal, E2B, Daytona, Google Colab, Kaggle, Codespaces, Gitpod | `npx -y sculta-3d`, `cargo build --release`, or static Linux binary |
-| **No-Network Sandboxes** | ChatGPT VM (Code Interpreter / Custom GPTs), air-gapped AWS Lambda & containers | Upload `sculta-sandbox-linux-x86_64.zip` from GitHub Releases (static `sculta` + zero-dep [`sandbox/sculta.py`](sandbox/sculta.py) + `SKILL.md`) |
+| **Edge & Browsers** | Cloudflare Workers, Vercel Edge, Netlify Edge, Deno Deploy, Supabase Edge Functions, Fastly Compute, Chrome/Safari/Firefox | Zero-boilerplate on Cloudflare Workers (`workerd` auto-imports `schnapps.wasm`); `schnapps-3d/edge` + `schnapps-3d/schnapps.wasm` (or `fetch()`) everywhere else |
+| **Serverless & Containers** | AWS Lambda (`x86_64` & Graviton `aarch64`), ECS/Fargate, App Runner, Cloudflare Containers, Google Cloud Run, Fly.io, Azure, Railway, Render | `npm install schnapps-3d` on Node runtimes, static `musl` binary, or the `< 5 MB` `FROM scratch` [`Dockerfile`](Dockerfile) (`schnapps-server`) |
+| **Agent VMs & Notebooks** | `boat.dev`, Modal, E2B, Daytona, Google Colab, Kaggle, Codespaces, Gitpod | `npx -y schnapps-3d`, `cargo build --release`, or static Linux binary |
+| **No-Network Sandboxes** | ChatGPT VM (Code Interpreter / Custom GPTs), air-gapped AWS Lambda & containers | Upload `schnapps-sandbox-linux-x86_64.zip` from GitHub Releases (static `schnapps` + zero-dep [`sandbox/schnapps.py`](sandbox/schnapps.py) + `SKILL.md`) |
 
 ### Cloudflare Workers / Edge / Browsers
 
-`sculta` has zero top-level `node:*` imports. On Cloudflare Workers, the `workerd` export condition automatically selects [`lib/workerd.mjs`](lib/workerd.mjs) (which statically imports `../wasm/sculta.wasm` for Wrangler's built-in `CompiledWasm` rule and auto-recovers the cached WASM instance if an isolate ever traps):
+`schnapps` has zero top-level `node:*` imports. On Cloudflare Workers, the `workerd` export condition automatically selects [`lib/workerd.mjs`](lib/workerd.mjs) (which statically imports `../wasm/schnapps.wasm` for Wrangler's built-in `CompiledWasm` rule and auto-recovers the cached WASM instance if an isolate ever traps):
 
 ```js
 // Cloudflare Worker (zero boilerplate, no nodejs_compat required)
-import { exportMesh } from "sculta-3d";
+import { exportMesh } from "schnapps-3d";
 
 export default {
   async fetch(req) {
@@ -261,26 +261,26 @@ export default {
 
 ```js
 // Vercel Edge / Netlify Edge / Fastly (import ends in .wasm to match bundler rules)
-import scultaWasm from "sculta-3d/sculta.wasm";
-import { exportMesh } from "sculta-3d";
-const glb = await exportMesh("a = box(1, 1, 1)", "glb", { wasm: scultaWasm });
+import schnappsWasm from "schnapps-3d/schnapps.wasm";
+import { exportMesh } from "schnapps-3d";
+const glb = await exportMesh("a = box(1, 1, 1)", "glb", { wasm: schnappsWasm });
 
 // Browser / Web Worker
-import { loadSculta } from "sculta-3d/edge";
-const engine = await loadSculta(fetch("/sculta.wasm"));
+import { loadSchnapps } from "schnapps-3d/edge";
+const engine = await loadSchnapps(fetch("/schnapps.wasm"));
 ```
 
 ### No-Network Sandboxes (ChatGPT VM & AWS Lambda Python)
 
-GitHub Releases include static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries (`sculta` CLI, `sculta-mcp`, and `sculta-server`) plus a single-file offline kit (`sculta-sandbox-linux-x86_64.zip` containing `sculta`, [`sandbox/sculta.py`](sandbox/sculta.py), and `SKILL.md`). `sandbox/sculta.py` automatically copies the binary to `/tmp/sculta` with `chmod +x` when mounted on a `noexec` volume (such as `/mnt/data` in ChatGPT's VM):
+GitHub Releases include static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries (`schnapps` CLI, `schnapps-mcp`, and `schnapps-server`) plus a single-file offline kit (`schnapps-sandbox-linux-x86_64.zip` containing `schnapps`, [`sandbox/schnapps.py`](sandbox/schnapps.py), and `SKILL.md`). `sandbox/schnapps.py` automatically copies the binary to `/tmp/schnapps` with `chmod +x` when mounted on a `noexec` volume (such as `/mnt/data` in ChatGPT's VM):
 
 ```python
 import sys, zipfile
-zipfile.ZipFile("/mnt/data/sculta-sandbox-linux-x86_64.zip").extractall("/tmp/sculta_kit")
-sys.path.insert(0, "/tmp/sculta_kit")
-import sculta
+zipfile.ZipFile("/mnt/data/schnapps-sandbox-linux-x86_64.zip").extractall("/tmp/schnapps_kit")
+sys.path.insert(0, "/tmp/schnapps_kit")
+import schnapps
 
-print(sculta.eval_pipe(
+print(schnapps.eval_pipe(
     "flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))",
     out="/mnt/data/flange.glb",
     render="/mnt/data/flange.png",
@@ -297,27 +297,27 @@ Start from the [**Documentation Hub (`docs/README.md`)**](docs/README.md) or jum
 |---|---|
 | Build your first watertight 3D part step by step | [Tutorial: Build your first watertight 3D part](docs/tutorials/first-part.md) |
 | Connect Claude Code, Cursor, Codex, ChatGPT VM, or local LLMs | [How to connect AI agents (MCP, CLI, GBNF & Sandboxes)](docs/how-to/connect-ai-agents.md) |
-| Embed `sculta` in Node.js, Cloudflare Workers, Edge, or browsers | [How to embed sculta in JS, Edge, and Browsers](docs/how-to/embed-wasm-js.md) |
-| Deploy `sculta-server`, Docker, AWS Lambda, or offline sandboxes | [How to deploy Sculta (HTTP, Docker, Cloud & Sandboxes)](docs/how-to/deploy-http-server.md) |
+| Embed `schnapps` in Node.js, Cloudflare Workers, Edge, or browsers | [How to embed schnapps in JS, Edge, and Browsers](docs/how-to/embed-wasm-js.md) |
+| Deploy `schnapps-server`, Docker, AWS Lambda, or offline sandboxes | [How to deploy Schnapps (HTTP, Docker, Cloud & Sandboxes)](docs/how-to/deploy-http-server.md) |
 | Author in `mm`/`in` or heal & decimate existing meshes | [How to work with units and process existing meshes](docs/how-to/units-and-mesh-processing.md) |
-| CLI flags, exit codes, and native vs WASM parity | [Reference: CLI (`sculta` and `sculta`)](docs/reference/cli.md) |
-| `Sculta-Pipe`, `Sculta-DSL`, units, and format matrix | [Reference: Language, units, and formats](docs/reference/language-and-formats.md) |
+| CLI flags, exit codes, and native vs WASM parity | [Reference: CLI (`schnapps` and `schnapps`)](docs/reference/cli.md) |
+| `Schnapps-Pipe`, `Schnapps-DSL`, units, and format matrix | [Reference: Language, units, and formats](docs/reference/language-and-formats.md) |
 | MCP schemas, JS/TS/Edge API, and HTTP endpoints & limits | [Reference: MCP, JS/TS/Edge, and HTTP APIs](docs/reference/apis.md) |
-| Design rationale, 6-crate workspace, and transactional kernel | [Why Sculta exists](docs/explanation/why-sculta.md) · [Architecture](docs/explanation/architecture.md) |
+| Design rationale, 6-crate workspace, and transactional kernel | [Why Schnapps exists](docs/explanation/why-schnapps.md) · [Architecture](docs/explanation/architecture.md) |
 
 ---
 
 ## Benchmarks
 
-All models were evaluated head-to-head on stock headless **Blender 5.3.0 (`bpy`)** vs **Sculta (`Sculta-Pipe`)** across 6 cross-category exact-dimension tasks (`flange_plate`, `pipe_tee`, `beveled_enclosure`, `hex_nut`, `subdiv_mug`, `pedestal_bowl`), verified independently with `trimesh` + `scipy` (Chamfer distance, Hausdorff-99, Generalized Winding Number Volumetric IoU, watertight/0-non-manifold checks, and 16-layer planar sliceability).
+All models were evaluated head-to-head on stock headless **Blender 5.3.0 (`bpy`)** vs **Schnapps (`Schnapps-Pipe`)** across 6 cross-category exact-dimension tasks (`flange_plate`, `pipe_tee`, `beveled_enclosure`, `hex_nut`, `subdiv_mug`, `pedestal_bowl`), verified independently with `trimesh` + `scipy` (Chamfer distance, Hausdorff-99, Generalized Winding Number Volumetric IoU, watertight/0-non-manifold checks, and 16-layer planar sliceability).
 
 <p align="center">
-  <img src="assets/readme_benchmarks.png" alt="12-Model Benchmark Results: Sculta vs Stock Blender 5.3" width="100%" />
+  <img src="assets/readme_benchmarks.png" alt="12-Model Benchmark Results: Schnapps vs Stock Blender 5.3" width="100%" />
 </p>
 
 ### 1. Cross-Lab Results — 12 Models Across 9 Labs (`low` reasoning)
 
-| Model | `bpy` Pass (P@1 / P@3) | **Sculta Pass (P@1 / P@3)** | `bpy` Tokens (API / Comp) | **Sculta Tokens (API / Comp)** | `bpy` Mean IoU | **Sculta Mean IoU** | Comp Token Reduction |
+| Model | `bpy` Pass (P@1 / P@3) | **Schnapps Pass (P@1 / P@3)** | `bpy` Tokens (API / Comp) | **Schnapps Tokens (API / Comp)** | `bpy` Mean IoU | **Schnapps Mean IoU** | Comp Token Reduction |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `anthropic/claude-opus-5.5` | 4/6 · 6/6 | **6/6 · 6/6** | 15,139 / 9,333 | **6,140 / 731** | 0.973 | **0.980** | **12.77×** |
 | `anthropic/claude-haiku-5.5` | 4/6 · 5/6 | **3/6 · 6/6**\* | 36,296 / 25,815 | **18,159 / 8,474** | 0.807 | **0.978** | **3.05×** |
@@ -334,11 +334,11 @@ All models were evaluated head-to-head on stock headless **Blender 5.3.0 (`bpy`)
 | **Aggregate (67 paired trials)** | **55.2% · 79.1%** | **67.2% · 95.5%** | **395,846 / 294,661** | **171,788 / 84,551** | **0.768** | **0.944** | **3.49×** |
 
 *\*On subsequent v0.2+ ring-preserving bevel fixes, `claude-haiku-5.5` improved to **6/6 (100%) Pass@1** (10,920 API tokens) and all 4 re-tested models hit **24/24 (100%) Pass@2** (`0.980` Mean IoU).*  
-*†Completed 1 paired task (`flange_plate`: 1-shot Sculta vs 3-turn `bpy`) before upstream provider returned HTTP 400.*
+*†Completed 1 paired task (`flange_plate`: 1-shot Schnapps vs 3-turn `bpy`) before upstream provider returned HTTP 400.*
 
 ### 2. Reasoning-Effort Scaling (`claude-haiku-5.5`, `gpt-6.2-sol`, `gemini-4-hydrogen`, `qwen4-max`)
 
-| Reasoning Level | Paired Tasks | `bpy` Pass@3 | **Sculta Pass@3** | `bpy` API / Cost | **Sculta API / Cost** | `bpy` IoU | **Sculta IoU** | Cost Reduction |
+| Reasoning Level | Paired Tasks | `bpy` Pass@3 | **Schnapps Pass@3** | `bpy` API / Cost | **Schnapps API / Cost** | `bpy` IoU | **Schnapps IoU** | Cost Reduction |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | **`none`** | 12 | 83.3% | **91.7%** | 53,812 / \$0.100 | **22,453 / \$0.012** | 0.792 | **0.925** | **8.57×** |
 | **`low`** | 24 | 83.3% | **100.0%** | 117,688 / \$0.402 | **54,603 / \$0.132** | 0.811 | **0.976** | **3.05×** |
@@ -347,7 +347,7 @@ All models were evaluated head-to-head on stock headless **Blender 5.3.0 (`bpy`)
 
 ### 3. Full 12-Task Suite Summary (4 Model Families, 144 Trials)
 
-| Metric | Stock Blender 5.3 (`bpy`) | **Sculta (`Sculta-Pipe`)** | Gain |
+| Metric | Stock Blender 5.3 (`bpy`) | **Schnapps (`Schnapps-Pipe`)** | Gain |
 |---|---:|---:|---:|
 | **Pass@1 / Pass@3** | 68.8% / 85.4% | **81.2% / 97.9%** | **+12.5 pp** |
 | **Median Code Tokens (`o200k`)** | 644 | **115** | **5.60× shorter** |
@@ -369,7 +369,7 @@ Verified across **100 diverse 3D models & assemblies** spanning `um`/`mm`/`cm`/`
 | **Single-Part `inspect(part=...)` (median)** | 637 tok | **110 tok** | **-82.4%** |
 | **8-Model CSG Kernel Suite (`perf_bench`, 5-run median)** | 24.11 ms | **15.25 ms** | **1.58× faster** (`subdiv_mug` **2.45×**) |
 | **512×512 4-View Studio Render (`render_512px`)** | 4.67 ms | **2.81 ms** | **1.66× faster** (`-39.8%`) |
-| **Layer A `sculta lint` (28-model Track D suite)** | — | **0% FPR · 100% Recall** | **0 extra tokens** on clean `--critique` |
+| **Layer A `schnapps lint` (28-model Track D suite)** | — | **0% FPR · 100% Recall** | **0 extra tokens** on clean `--critique` |
 
 Full logs and methodology: [`docs/EXTENDED_BENCHMARK_REPORT.md`](docs/EXTENDED_BENCHMARK_REPORT.md) · [`docs/VERIFICATION_REPORT.md`](docs/VERIFICATION_REPORT.md) · [`bench/results/stress_matrix_100.json`](bench/results/stress_matrix_100.json).
 
@@ -377,11 +377,11 @@ Full logs and methodology: [`docs/EXTENDED_BENCHMARK_REPORT.md`](docs/EXTENDED_B
 
 ## Contributing & Roadmap
 
-**Sculta accepts contributions through [GitHub Issues](https://github.com/wrong-nebula/sculta/issues) only.** We welcome bug reports, reproducible examples, feature requests, and design proposals. Pull requests are disabled. Maintainers implement changes.
+**Schnapps accepts contributions through [GitHub Issues](https://github.com/wrong-nebula/schnapps/issues) only.** We welcome bug reports, reproducible examples, feature requests, and design proposals. Pull requests are disabled. Maintainers implement changes.
 
-- **[Contributor guide](CONTRIBUTING.md)** — what to include in an issue, how to build and test Sculta, and the constraints that guide development.
+- **[Contributor guide](CONTRIBUTING.md)** — what to include in an issue, how to build and test Schnapps, and the constraints that guide development.
 - **Public Roadmap:** [`ROADMAP.md`](ROADMAP.md) — what works today, planned core improvements, opt-in zero-bloat addons, and companion-app boundaries.
-- **Blueprints & RFCs:** [`contribute/`](contribute/README.md) — detailed specs for [`sculta-print`](contribute/sculta-print.md) (3D printing DFM & multi-color `.3mf`), [`sculta-ue`](contribute/sculta-ue.md) (UE5 / OpenUSD), [`craftsmanship`](contribute/craftsmanship.md), and [`retopo`](contribute/retopo.md).
+- **Blueprints & RFCs:** [`contribute/`](contribute/README.md) — detailed specs for [`schnapps-print`](contribute/schnapps-print.md) (3D printing DFM & multi-color `.3mf`), [`schnapps-ue`](contribute/schnapps-ue.md) (UE5 / OpenUSD), [`craftsmanship`](contribute/craftsmanship.md), and [`retopo`](contribute/retopo.md).
 
 ---
 

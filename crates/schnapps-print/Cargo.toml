@@ -1,0 +1,22 @@
+[package]
+name = "schnapps-print"
+version = "0.4.2"
+edition = "2021"
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+repository.workspace = true
+description = "Opt-in 3D printing DFM audit, orientation, heatmap, and slicer-ready .3mf/.step addon for Schnapps"
+
+[[bin]]
+name = "schnapps-print"
+path = "src/main.rs"
+
+[dependencies]
+schnapps-core = { path = "../schnapps-core" }
+schnapps-lang = { path = "../schnapps-lang" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[lints]
+workspace = true

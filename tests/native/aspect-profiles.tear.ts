@@ -1,9 +1,9 @@
-// Build with cargo build --release -p sculta-cli before running this model.
+// Build with cargo build --release -p schnapps-cli before running this model.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 
-const cli = fileURLToPath(new URL("../../target/release/sculta", import.meta.url));
+const cli = fileURLToPath(new URL("../../target/release/schnapps", import.meta.url));
 const limits = { general: [45, 200], mechanical: [25, 100], print: [20, 80] };
 type Action = { profile: keyof typeof limits; middle: number; above: boolean };
 const lint = host<undefined, Action, boolean>({

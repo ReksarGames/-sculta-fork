@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 
-const cli = fileURLToPath(new URL("../bin/sculta.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/schnapps.mjs", import.meta.url));
 const args = {
   render: ["--render", ""],
   draw: ["--draw", ""],
@@ -16,7 +16,7 @@ const args = {
 };
 type Action = { op: keyof typeof args; lint: boolean };
 const command = host<string, Action, boolean>({
-  open: () => mkdtempSync(join(tmpdir(), "sculta-empty-")),
+  open: () => mkdtempSync(join(tmpdir(), "schnapps-empty-")),
   act(cwd, { op, lint }) {
     const r = spawnSync("node", [cli, lint ? "lint" : "eval", "-o", "part.stl", ...args[op]],
       { cwd, encoding: "utf8", input: "p = box(1,2,3)\n" });

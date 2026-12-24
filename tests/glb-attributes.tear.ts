@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const edits = ["flat()", "mirror(x)", "decimate(0.75)", "unwrap()", 'tangents("radial")'];
 type Action = { edit: string };
@@ -13,8 +13,8 @@ function attributes(bytes: Uint8Array) {
     doc.accessors[attrs[key]]?.count === count);
 }
 
-const scene = host<ScultaSession, Action, boolean[][]>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, boolean[][]>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { edit }) {
     s.eval("p = sphere(1,segs=16,rings=8) | vcolor(low=(1,0,0),high=(0,0,1)) | " + edit);
     const glb = s.exportBytes("glb");

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """CSG wall-time benchmark: multi-hole plates, sequential cuts, milling-style edits.
 
-Runs every `bench/csg/*.sculta` workload through `sculta eval --strict` several times and
+Runs every `bench/csg/*.schnapps` workload through `schnapps eval --strict` several times and
 reports the median in-process eval time (the `OK [x ms]` the CLI prints, so process start-up
 is excluded), plus the invariants of the last part (WT/NM/B/genus/volume).
 
 Compare two builds (e.g. `main` vs a branch):
 
-    python3 bench/csg_bench.py --bin target/release/sculta --baseline /path/to/main/sculta
+    python3 bench/csg_bench.py --bin target/release/schnapps --baseline /path/to/main/schnapps
 
 Every run must report `WT=ok NM=0 B=0`; with `--baseline`, volumes and genus must also match
 the baseline build (volume to 1e-6 relative), so a speed-up can never hide a wrong result.
@@ -69,14 +69,14 @@ def bench(binary: str, script: Path, reps: int) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", default=str(ROOT.parent / "target/release/sculta"))
-    ap.add_argument("--baseline", help="second sculta binary to compare against")
+    ap.add_argument("--bin", default=str(ROOT.parent / "target/release/schnapps"))
+    ap.add_argument("--baseline", help="second schnapps binary to compare against")
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--only", help="substring filter on workload names")
     ap.add_argument("--json", help="write raw results to this file")
     args = ap.parse_args()
 
-    scripts = sorted(WORKLOADS.glob("*.sculta"))
+    scripts = sorted(WORKLOADS.glob("*.schnapps"))
     if args.only:
         scripts = [s for s in scripts if args.only in s.stem]
     results = {}

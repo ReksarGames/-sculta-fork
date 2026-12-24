@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "numbers" | "explicit" | "shared" | "equal"; n: number };
 
-const scene = host<ScultaSession, Action, boolean>({
+const scene = host<SchnappsSession, Action, boolean>({
   async open() {
-    return (await loadSculta()).createSession();
+    return (await loadSchnapps()).createSession();
   },
   act(s, { op, n }) {
     const scale = {

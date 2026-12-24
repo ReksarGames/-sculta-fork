@@ -1,22 +1,22 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/sculta-core",
-    "crates/sculta-lang",
-    "crates/sculta-cli",
-    "crates/sculta-mcp",
-    "crates/sculta-server",
-    "crates/sculta-wasm",
-    "crates/sculta-print",
-    "crates/sculta-cad",
-    "crates/sculta-sheet",
-    "crates/sculta-fem",
+    "crates/schnapps-core",
+    "crates/schnapps-lang",
+    "crates/schnapps-cli",
+    "crates/schnapps-mcp",
+    "crates/schnapps-server",
+    "crates/schnapps-wasm",
+    "crates/schnapps-print",
+    "crates/schnapps-cad",
+    "crates/schnapps-sheet",
+    "crates/schnapps-fem",
 ]
 default-members = [
-    "crates/sculta-core",
-    "crates/sculta-lang",
-    "crates/sculta-cli",
-    "crates/sculta-mcp",
+    "crates/schnapps-core",
+    "crates/schnapps-lang",
+    "crates/schnapps-cli",
+    "crates/schnapps-mcp",
 ]
 
 [workspace.package]
@@ -24,7 +24,7 @@ version = "0.5.0"
 edition = "2021"
 rust-version = "1.82"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/wrong-nebula/sculta"
+repository = "https://github.com/wrong-nebula/schnapps"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

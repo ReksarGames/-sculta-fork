@@ -4,7 +4,7 @@
 
 Spans:
   - 6 physical scales & units: um (micro), mm, cm, in, m, ft (6 orders of magnitude)
-  - All Sculta kernel subsystems: CSG booleans, batch hole rings, involute gears,
+  - All Schnapps kernel subsystems: CSG booleans, batch hole rings, involute gears,
     revolve, loft, bezier/nurbs/sweep, extrude2d+holes, shell, bevel, subsurf,
     bend/twist/taper/lattice deformers, remesh, bisect, text3d, unwrap, decimate,
     threads, mirror, linear/radial arrays, relational on()/align()
@@ -13,9 +13,9 @@ Spans:
     incremental edits, read-only spatial queries, and `--log` JSONL journals.
 
 Every case is independently verified on:
-  1. Native `sculta-mcp` (`feat/sagent-mcp-ergonomics` release)
-  2. WASM `bin/sculta-mcp.mjs` (`wasm/sculta.wasm`) cross-runtime parity
-  3. Before (`main` release `sculta-mcp`) for exact turns, `o200k_base` tokens, and ms deltas
+  1. Native `schnapps-mcp` (`feat/sagent-mcp-ergonomics` release)
+  2. WASM `bin/schnapps-mcp.mjs` (`wasm/schnapps.wasm`) cross-runtime parity
+  3. Before (`main` release `schnapps-mcp`) for exact turns, `o200k_base` tokens, and ms deltas
   4. Independent `trimesh` watertightness, cross-ISA volume parity, and 5-layer Z-slicing
 """
 from __future__ import annotations

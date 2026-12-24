@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Sculta Token Ledger & Outside-Judge Comparison Harness.
+"""Schnapps Token Ledger & Outside-Judge Comparison Harness.
 
 Explains and measures the tokens an agent spends per verified (--strict-passing)
 3D result, split into five canonical buckets:
 
   1. skill_docs           - MCP tool schema, skill/doc files read, `inspect(topic=...)`, system spec
-  2. script_source        - Working Sculta-Pipe or bpy script source
+  2. script_source        - Working Schnapps-Pipe or bpy script source
   3. retries_after_errors - Failed turns/tool calls (args + script + error diagnostics)
   4. diagnostics_renders  - Text diagnostics (`observe`, `inspect`, `lint`, `tx`, Blender stderr/stdout)
                             and inline PNG preview vision tokens
   5. exports              - Export tool calls, fused `out` paths, and non-PNG export receipts
 
 Subcommands:
-  ledger              Analyze one or more `sculta-mcp --log` JSONL session transcripts.
-  compare-historical  Re-bucket archived same-model Sculta vs bpy trials in `bench/results/`
+  ledger              Analyze one or more `schnapps-mcp --log` JSONL session transcripts.
+  compare-historical  Re-bucket archived same-model Schnapps vs bpy trials in `bench/results/`
                       and quantify test-setup doc/skill overhead across multi-turn sessions.
   outside-judge       Rerun public comparison tasks (`bench/tasks.py`) with the SAME model
-                      and harness for Sculta (`--strict`) and `bpy`, publishing tokens per
+                      and harness for Schnapps (`--strict`) and `bpy`, publishing tokens per
                       verified result split by bucket (requires OPENROUTER_API_KEY + Blender).
   verify-invariance   Confirm before/after `--strict` results and `.glb` SHA-256 output hashes
                       remain byte-for-byte identical, and measure MCP diagnostic JSON savings.
@@ -137,7 +137,7 @@ def classify_error(tool: str, text: str) -> str:
         )
     ):
         return "limit_hit"
-    if any(k in lower for k in ("invariant violation", "sculta_boolean_approximate", "non-manifold", "watertight")):
+    if any(k in lower for k in ("invariant violation", "schnapps_boolean_approximate", "non-manifold", "watertight")):
         return "strict_manifold"
     if tool in ("export", "print_export") or "export '" in lower or "failed writing" in lower or "outside the allowed --root" in lower:
         return "export_error"
@@ -229,7 +229,7 @@ def analyze_mcp_journal(
     transcript_files: Optional[List[Path]] = None,
     vision_tokens_override: Optional[int] = None,
 ) -> SessionLedger:
-    """Split a `sculta-mcp` / `sculta-print` / `sculta-cad` JSONL session into 5 token buckets."""
+    """Split a `schnapps-mcp` / `schnapps-print` / `schnapps-cad` JSONL session into 5 token buckets."""
     buckets = BucketLedger(skill_docs=schema_tokens)
     for sf in skill_files or []:
         buckets.skill_docs += COUNT_TOKENS(sf.read_text(encoding="utf-8", errors="replace"))
@@ -407,7 +407,7 @@ def bucketize_historical_trials(jsonl_path: Path, *, system_spec_tokens: int, ar
         totals.skill_docs += system_spec_tokens
         for idx, t in enumerate(turns):
             code = str(t.get("code") or "")
-            diag = str(t.get("sculta_obs") if "sculta_obs" in t else (t.get("diag_tail") or ""))
+            diag = str(t.get("schnapps_obs") if "schnapps_obs" in t else (t.get("diag_tail") or ""))
             code_toks = int(t.get("code_tiktokens") or COUNT_TOKENS(code))
             diag_toks = COUNT_TOKENS(diag)
             is_final_pass = idx == len(turns) - 1
@@ -439,15 +439,15 @@ def bucketize_historical_trials(jsonl_path: Path, *, system_spec_tokens: int, ar
 
 
 def cmd_compare_historical(args: argparse.Namespace) -> int:
-    sculta_bin = REPO_ROOT / "target" / "debug" / "sculta"
-    if not sculta_bin.is_file():
-        sculta_bin = REPO_ROOT / "target" / "release" / "sculta"
+    schnapps_bin = REPO_ROOT / "target" / "debug" / "schnapps"
+    if not schnapps_bin.is_file():
+        schnapps_bin = REPO_ROOT / "target" / "release" / "schnapps"
     pipe_spec_toks = 485
     compact_spec_toks = 360
-    if sculta_bin.is_file():
-        spec_pipe = subprocess.run([str(sculta_bin), "spec"], capture_output=True, text=True, check=True).stdout
+    if schnapps_bin.is_file():
+        spec_pipe = subprocess.run([str(schnapps_bin), "spec"], capture_output=True, text=True, check=True).stdout
         spec_compact = subprocess.run(
-            [str(sculta_bin), "spec", "--dialect", "compact"], capture_output=True, text=True, check=True
+            [str(schnapps_bin), "spec", "--dialect", "compact"], capture_output=True, text=True, check=True
         ).stdout
         pipe_spec_toks = COUNT_TOKENS(spec_pipe)
         compact_spec_toks = COUNT_TOKENS(spec_compact)
@@ -455,10 +455,10 @@ def cmd_compare_historical(args: argparse.Namespace) -> int:
 
     arms = [
         bucketize_historical_trials(
-            RESULTS_DIR / "ablation_pipe.jsonl", system_spec_tokens=pipe_spec_toks, arm_label="Sculta-Pipe"
+            RESULTS_DIR / "ablation_pipe.jsonl", system_spec_tokens=pipe_spec_toks, arm_label="Schnapps-Pipe"
         ),
         bucketize_historical_trials(
-            RESULTS_DIR / "ablation_compact.jsonl", system_spec_tokens=compact_spec_toks, arm_label="Sculta-DSL"
+            RESULTS_DIR / "ablation_compact.jsonl", system_spec_tokens=compact_spec_toks, arm_label="Schnapps-DSL"
         ),
         bucketize_historical_trials(
             RESULTS_DIR / "baseline_bpy.jsonl", system_spec_tokens=bpy_sys_toks, arm_label="Blender bpy"
@@ -467,12 +467,12 @@ def cmd_compare_historical(args: argparse.Namespace) -> int:
 
     # Quantify test-setup skill/doc inflation when an external coding agent reads repo docs across N turns
     doc_sizes = {}
-    for rel in ["skills/sculta/SKILL.md", "AGENTS.md", "llms.txt", "docs/reference/language-and-formats.md"]:
+    for rel in ["skills/schnapps/SKILL.md", "AGENTS.md", "llms.txt", "docs/reference/language-and-formats.md"]:
         p = REPO_ROOT / rel
         if p.is_file():
             doc_sizes[rel] = COUNT_TOKENS(p.read_text(encoding="utf-8", errors="replace"))
 
-    skill_toks = doc_sizes.get("skills/sculta/SKILL.md", 0)
+    skill_toks = doc_sizes.get("skills/schnapps/SKILL.md", 0)
     setup_effect = {
         "skill_md_tokens": skill_toks,
         "agents_md_tokens": doc_sizes.get("AGENTS.md", 0),
@@ -491,7 +491,7 @@ def cmd_compare_historical(args: argparse.Namespace) -> int:
         print(json.dumps(report, indent=2))
         return 0
 
-    print(f"## Sculta vs Blender (`bpy`) Token Ledger — Archived Same-Model Suite ({TOKENIZER_NAME})\n")
+    print(f"## Schnapps vs Blender (`bpy`) Token Ledger — Archived Same-Model Suite ({TOKENIZER_NAME})\n")
     print("| Arm | Pass | Mean Turns | API Tok/Pass | skill_docs | script_source | retries_after_errors | diagnostics_renders | exports | Largest Bucket |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
     for a in arms:
@@ -503,7 +503,7 @@ def cmd_compare_historical(args: argparse.Namespace) -> int:
             f"{b['diagnostics_renders']:.0f} | {b['exports']:.0f} | {a['largest_bucket']} ({a['largest_bucket_pct']}%) |"
         )
     print("\n### Test-Setup vs Engine Attribution\n")
-    print(f"- Compact `sculta spec`: ~{pipe_spec_toks} tokens (5-turn replay: ~{pipe_spec_toks * 5:,} prompt tokens)")
+    print(f"- Compact `schnapps spec`: ~{pipe_spec_toks} tokens (5-turn replay: ~{pipe_spec_toks * 5:,} prompt tokens)")
     print(f"- Full `SKILL.md`: ~{skill_toks:,} tokens (5-turn replay: ~{skill_toks * 5:,} prompt tokens)")
     print(f"- Full `AGENTS.md`: ~{doc_sizes.get('AGENTS.md', 0):,} tokens | `docs/reference/language-and-formats.md`: ~{doc_sizes.get('docs/reference/language-and-formats.md', 0):,} tokens")
     if setup_effect["mcp_ax_live_summary"]:
@@ -588,7 +588,7 @@ def _load_canonical_pipe_scripts() -> Dict[str, str]:
 def cmd_verify_invariance(args: argparse.Namespace) -> int:
     """Verify `--strict` output SHA-256 hashes against baseline + measure MCP compact JSON savings."""
     baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    sculta_bin = Path(args.sculta_bin)
+    schnapps_bin = Path(args.schnapps_bin)
     print_bin = Path(args.print_bin)
     cad_bin = Path(args.cad_bin)
     mcp_bin = Path(args.mcp_bin)
@@ -600,7 +600,7 @@ def cmd_verify_invariance(args: argparse.Namespace) -> int:
         for k, code in canonical_scripts.items():
             glb = Path(td) / f"{k}.glb"
             r = subprocess.run(
-                [str(sculta_bin), "eval", "--strict", "--out", str(glb)],
+                [str(schnapps_bin), "eval", "--strict", "--out", str(glb)],
                 input=code,
                 capture_output=True,
                 text=True,
@@ -622,7 +622,7 @@ def cmd_verify_invariance(args: argparse.Namespace) -> int:
             check=True,
         )
         tools = json.loads(p.stdout.strip())["result"]["tools"]
-        after_bytes["sculta_mcp_tools_list"] = len(json.dumps(tools, separators=(",", ":")))
+        after_bytes["schnapps_mcp_tools_list"] = len(json.dumps(tools, separators=(",", ":")))
 
         preqs = [
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "print_check", "arguments": {"input": 'units("mm")\np = box(40,30,20,z0=0) | cut(cyl(5,30))', "printer": "bambu_x1c", "material": "PLA"}}},
@@ -664,7 +664,7 @@ def cmd_verify_invariance(args: argparse.Namespace) -> int:
 
 
 def cmd_outside_judge(args: argparse.Namespace) -> int:
-    """Rerun public comparison tasks with the SAME model & harness for Sculta (--strict) and bpy."""
+    """Rerun public comparison tasks with the SAME model & harness for Schnapps (--strict) and bpy."""
     sys.path.insert(0, str(REPO_ROOT / "bench"))
     from eval_ablation import extract_code
     from eval_baseline import SYSTEM_PROMPT_BPY, call_openrouter, extract_python, load_api_key, run_bpy_script
@@ -672,13 +672,13 @@ def cmd_outside_judge(args: argparse.Namespace) -> int:
     from verify import verify_mesh
 
     api_key = load_api_key()
-    sculta_bin = Path(args.sculta_bin)
-    spec = subprocess.run([str(sculta_bin), "spec"], capture_output=True, text=True, check=True).stdout.strip()
+    schnapps_bin = Path(args.schnapps_bin)
+    spec = subprocess.run([str(schnapps_bin), "spec"], capture_output=True, text=True, check=True).stdout.strip()
     skill_extra = ""
     if args.include_skill:
-        skill_extra = "\n\n" + (REPO_ROOT / "skills/sculta/SKILL.md").read_text(encoding="utf-8")
-    sys_sculta = (
-        "You are a precision 3D CAD agent using Sculta-Pipe. Output ONLY one fenced ```pipe``` code block "
+        skill_extra = "\n\n" + (REPO_ROOT / "skills/schnapps/SKILL.md").read_text(encoding="utf-8")
+    sys_schnapps = (
+        "You are a precision 3D CAD agent using Schnapps-Pipe. Output ONLY one fenced ```pipe``` code block "
         f"producing a watertight manifold solid matching every dimension.\n\n{spec}{skill_extra}"
     )
 
@@ -686,8 +686,8 @@ def cmd_outside_judge(args: argparse.Namespace) -> int:
     tasks = [t for t in TASKS if not wanted or t.id in wanted]
     out_rows: List[Dict[str, Any]] = []
 
-    for arm in ("sculta", "bpy"):
-        sys_prompt = sys_sculta if arm == "sculta" else SYSTEM_PROMPT_BPY
+    for arm in ("schnapps", "bpy"):
+        sys_prompt = sys_schnapps if arm == "schnapps" else SYSTEM_PROMPT_BPY
         sys_toks = COUNT_TOKENS(sys_prompt)
         for task in tasks:
             messages = [
@@ -704,10 +704,10 @@ def cmd_outside_judge(args: argparse.Namespace) -> int:
                     api_prompt += int(usage.get("prompt_tokens") or 0)
                     api_comp += int(usage.get("completion_tokens") or 0)
                     out_glb = Path(td) / f"{task.id}_{arm}_t{turn}.glb"
-                    if arm == "sculta":
+                    if arm == "schnapps":
                         code = extract_code(reply)
                         p = subprocess.run(
-                            [str(sculta_bin), "eval", "--strict", "--out", str(out_glb)],
+                            [str(schnapps_bin), "eval", "--strict", "--out", str(out_glb)],
                             input=code,
                             capture_output=True,
                             text=True,
@@ -756,11 +756,11 @@ def cmd_outside_judge(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Sculta Token Ledger & Outside-Judge Harness")
+    ap = argparse.ArgumentParser(description="Schnapps Token Ledger & Outside-Judge Harness")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_led = sub.add_parser("ledger", help="Analyze sculta-mcp --log JSONL session(s)")
-    p_led.add_argument("journals", nargs="+", help="Path(s) to sculta-mcp JSONL session logs")
+    p_led = sub.add_parser("ledger", help="Analyze schnapps-mcp --log JSONL session(s)")
+    p_led.add_argument("journals", nargs="+", help="Path(s) to schnapps-mcp JSONL session logs")
     p_led.add_argument("--schema-tokens", type=int, default=DEFAULT_MCP_SCHEMA_TOKENS)
     p_led.add_argument("--skill-file", action="append", help="Extra skill/doc file read by agent")
     p_led.add_argument("--transcript", action="append", help="Host coding-agent JSONL transcript(s)")
@@ -768,24 +768,24 @@ def main() -> int:
     p_led.add_argument("--json", action="store_true")
     p_led.set_defaults(fn=cmd_ledger)
 
-    p_hist = sub.add_parser("compare-historical", help="5-bucket ledger on archived Sculta vs bpy trials")
+    p_hist = sub.add_parser("compare-historical", help="5-bucket ledger on archived Schnapps vs bpy trials")
     p_hist.add_argument("--json", action="store_true")
     p_hist.set_defaults(fn=cmd_compare_historical)
 
     p_inv = sub.add_parser("verify-invariance", help="Verify before/after SHA-256 hashes & MCP compact JSON savings")
     p_inv.add_argument("--baseline", required=True, help="Baseline JSON captured before changes")
-    p_inv.add_argument("--sculta-bin", default=str(REPO_ROOT / "target" / "debug" / "sculta"))
-    p_inv.add_argument("--mcp-bin", default=str(REPO_ROOT / "target" / "debug" / "sculta-mcp"))
-    p_inv.add_argument("--print-bin", default=str(REPO_ROOT / "target" / "debug" / "sculta-print"))
-    p_inv.add_argument("--cad-bin", default=str(REPO_ROOT / "target" / "debug" / "sculta-cad"))
+    p_inv.add_argument("--schnapps-bin", default=str(REPO_ROOT / "target" / "debug" / "schnapps"))
+    p_inv.add_argument("--mcp-bin", default=str(REPO_ROOT / "target" / "debug" / "schnapps-mcp"))
+    p_inv.add_argument("--print-bin", default=str(REPO_ROOT / "target" / "debug" / "schnapps-print"))
+    p_inv.add_argument("--cad-bin", default=str(REPO_ROOT / "target" / "debug" / "schnapps-cad"))
     p_inv.set_defaults(fn=cmd_verify_invariance)
 
-    p_oj = sub.add_parser("outside-judge", help="Rerun public comparison tasks for Sculta vs bpy on same model")
+    p_oj = sub.add_parser("outside-judge", help="Rerun public comparison tasks for Schnapps vs bpy on same model")
     p_oj.add_argument("--model", required=True, help="OpenRouter model slug")
     p_oj.add_argument("--tasks", default=None, help="Comma-separated task IDs (default: all 12)")
     p_oj.add_argument("--max-turns", type=int, default=3)
     p_oj.add_argument("--include-skill", action="store_true", help="Include full SKILL.md to isolate setup overhead")
-    p_oj.add_argument("--sculta-bin", default=str(REPO_ROOT / "target" / "release" / "sculta"))
+    p_oj.add_argument("--schnapps-bin", default=str(REPO_ROOT / "target" / "release" / "schnapps"))
     p_oj.add_argument("--out", default=str(RESULTS_DIR / "outside_judge_ledger.jsonl"))
     p_oj.set_defaults(fn=cmd_outside_judge)
 

@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const tetra = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\n";
 const meshes = {
@@ -8,8 +8,8 @@ const meshes = {
   shared: tetra + "f 2 3 4\nv -1 0 0\nv 0 -1 0\nv 0 0 -1\nf 1 5 6\nf 1 7 5\nf 1 6 7\nf 5 7 6\n",
 };
 type Action = { op: keyof typeof meshes };
-const inspect = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const inspect = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op }) {
     s.insertAsset("part.obj", new TextEncoder().encode(meshes[op]));
     const obs = s.eval('p = load("part.obj")', { strict: false });

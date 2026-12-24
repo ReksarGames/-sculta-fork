@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 import { texturedBox } from "./glb-fixture";
 
 type Action = { emissive: boolean; rotate: boolean; override: boolean };
@@ -16,8 +16,8 @@ function uvs(glb: Buffer) {
   });
 }
 
-const scene = host<ScultaSession, Action, boolean>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, boolean>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { emissive, rotate, override }) {
     const src = texturedBox(s, doc => {
       doc.extensionsUsed = ["KHR_texture_transform"];

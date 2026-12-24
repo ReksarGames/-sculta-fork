@@ -1,5 +1,5 @@
 {
-  description = "Sculta — pure-Rust headless 3D polyhedral modeling engine, CLI, MCP server, and CAD tools";
+  description = "Schnapps — pure-Rust headless 3D polyhedral modeling engine, CLI, MCP server, and CAD tools";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -28,29 +28,29 @@
             doCheck = false;
             meta = with pkgs.lib; {
               description = "Headless pure-Rust 3D polyhedral modeling engine for AI agents";
-              homepage = "https://github.com/wrong-nebula/sculta";
+              homepage = "https://github.com/wrong-nebula/schnapps";
               license = licenses.gpl3Plus;
-              mainProgram = "sculta";
+              mainProgram = "schnapps";
             };
           };
-          sculta = pkgs.rustPlatform.buildRustPackage (common // {
-            pname = "sculta";
-            cargoBuildFlags = [ "-p" "sculta-cli" "-p" "sculta-mcp" ];
+          schnapps = pkgs.rustPlatform.buildRustPackage (common // {
+            pname = "schnapps";
+            cargoBuildFlags = [ "-p" "schnapps-cli" "-p" "schnapps-mcp" ];
           });
-          sculta-cad = pkgs.rustPlatform.buildRustPackage (common // {
-            pname = "sculta-cad";
-            cargoBuildFlags = [ "-p" "sculta-cad" ];
-            meta = common.meta // { mainProgram = "sculta-cad"; };
+          schnapps-cad = pkgs.rustPlatform.buildRustPackage (common // {
+            pname = "schnapps-cad";
+            cargoBuildFlags = [ "-p" "schnapps-cad" ];
+            meta = common.meta // { mainProgram = "schnapps-cad"; };
           });
-          sculta-server = pkgs.rustPlatform.buildRustPackage (common // {
-            pname = "sculta-server";
-            cargoBuildFlags = [ "-p" "sculta-server" ];
-            meta = common.meta // { mainProgram = "sculta-server"; };
+          schnapps-server = pkgs.rustPlatform.buildRustPackage (common // {
+            pname = "schnapps-server";
+            cargoBuildFlags = [ "-p" "schnapps-server" ];
+            meta = common.meta // { mainProgram = "schnapps-server"; };
           });
         in
         {
-          default = sculta;
-          inherit sculta sculta-cad sculta-server;
+          default = schnapps;
+          inherit schnapps schnapps-cad schnapps-server;
         });
 
       devShells = forAllSystems (pkgs: {

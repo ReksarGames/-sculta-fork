@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 
-const cli = fileURLToPath(new URL("../bin/sculta.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/schnapps.mjs", import.meta.url));
 type Action = { op: "eval" | "lint"; scene: boolean; comma: boolean; bad: string };
 const command = host<string, Action, boolean>({
-  open: () => mkdtempSync(join(tmpdir(), "sculta-batch-")),
+  open: () => mkdtempSync(join(tmpdir(), "schnapps-batch-")),
   act(cwd, { op, scene, comma, bad }) {
     const saved = join(cwd, "saved.STL");
     writeFileSync(saved, "previous export");
     const outputs = comma ? ["-o", `saved.STL,new.glb,${bad}`] : ["-o", "saved.STL", "-o", "new.glb", "-o", bad];
-    const native = process.env.SCULTA_TEST_CLI;
+    const native = process.env.SCHNAPPS_TEST_CLI;
     const r = spawnSync(native || "node", [
       ...(native ? [] : [cli]), op, "--json", ...(scene ? ["--scene"] : []), ...outputs,
     ], { cwd, encoding: "utf8", input: "p = box(1,2,3)\n" });

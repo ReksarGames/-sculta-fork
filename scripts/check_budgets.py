@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Sculta binary-size and MCP tool-list schema budgets (#191).
+"""Check Schnapps binary-size and MCP tool-list schema budgets (#191).
 
 Runs cleanly with Python stdlib only (optional `tiktoken` if installed).
 Exits non-zero if any checked artifact exceeds its configured ceiling.
@@ -33,7 +33,7 @@ def check_file_size(label: str, path: Path, max_bytes: int) -> bool:
 
 def check_mcp_tools(mcp_bin: Path, max_bytes: int) -> bool:
     if not mcp_bin.is_file():
-        print(f"ERR: sculta-mcp binary not found at {mcp_bin}", file=sys.stderr)
+        print(f"ERR: schnapps-mcp binary not found at {mcp_bin}", file=sys.stderr)
         return False
     req = (
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -86,10 +86,10 @@ def check_mcp_tools(mcp_bin: Path, max_bytes: int) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Check Sculta size & MCP token budgets.")
-    ap.add_argument("--native", type=Path, help="Path to release sculta CLI binary")
-    ap.add_argument("--wasm", type=Path, help="Path to wasm/sculta.wasm")
-    ap.add_argument("--mcp", type=Path, help="Path to sculta-mcp binary")
+    ap = argparse.ArgumentParser(description="Check Schnapps size & MCP token budgets.")
+    ap.add_argument("--native", type=Path, help="Path to release schnapps CLI binary")
+    ap.add_argument("--wasm", type=Path, help="Path to wasm/schnapps.wasm")
+    ap.add_argument("--mcp", type=Path, help="Path to schnapps-mcp binary")
     ap.add_argument("--max-native-bytes", type=int, default=DEFAULT_MAX_NATIVE_BYTES)
     ap.add_argument("--max-wasm-bytes", type=int, default=DEFAULT_MAX_WASM_BYTES)
     ap.add_argument("--max-mcp-bytes", type=int, default=DEFAULT_MAX_MCP_SCHEMA_BYTES)
@@ -99,20 +99,20 @@ def main() -> int:
     checked = 0
     if args.native:
         checked += 1
-        ok &= check_file_size("native sculta", args.native, args.max_native_bytes)
+        ok &= check_file_size("native schnapps", args.native, args.max_native_bytes)
     if args.wasm:
         checked += 1
-        ok &= check_file_size("wasm/sculta.wasm", args.wasm, args.max_wasm_bytes)
+        ok &= check_file_size("wasm/schnapps.wasm", args.wasm, args.max_wasm_bytes)
     if args.mcp:
         checked += 1
         ok &= check_mcp_tools(args.mcp, args.max_mcp_bytes)
 
     if checked == 0:
-        default_wasm = Path("wasm/sculta.wasm")
+        default_wasm = Path("wasm/schnapps.wasm")
         if default_wasm.is_file():
-            ok &= check_file_size("wasm/sculta.wasm", default_wasm, args.max_wasm_bytes)
+            ok &= check_file_size("wasm/schnapps.wasm", default_wasm, args.max_wasm_bytes)
         else:
-            print("No targets specified and wasm/sculta.wasm not found.", file=sys.stderr)
+            print("No targets specified and wasm/schnapps.wasm not found.", file=sys.stderr)
             return 2
 
     return 0 if ok else 1

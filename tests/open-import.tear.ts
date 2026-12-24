@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const files = {
   obj: "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
@@ -7,8 +7,8 @@ const files = {
 };
 type Action = { op: keyof typeof files; solidify: boolean };
 
-const sheet = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const sheet = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, solidify }) {
     const name = "sheet." + op;
     s.insertAsset(name, new TextEncoder().encode(files[op]));
