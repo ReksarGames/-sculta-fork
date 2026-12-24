@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { ScultaEngine, loadSculta, evalPipe, exportMesh } from "../lib/index.mjs";
+import { SchnappsEngine, loadSchnapps, evalPipe, exportMesh } from "../lib/index.mjs";
 
-const marker = /SCULTA_BOOLEAN_APPROXIMATE/;
+const marker = /SCHNAPPS_BOOLEAN_APPROXIMATE/;
 const shifted = "p=box(2,2,2)|add(box(1,1,1)|rot(0,0,0.0000001),at=(1.499999,1,1.5))";
 const exact = "p=box(2,2,2)|add(box(2,2,2),at=(1,0,0))";
-const bytes = await readFile(new URL("../wasm/sculta.wasm", import.meta.url));
+const bytes = await readFile(new URL("../wasm/schnapps.wasm", import.meta.url));
 const wasm = await WebAssembly.compile(bytes);
-const engine = await loadSculta(wasm, { fresh: true });
-assert.equal(engine.exports.sculta_boolean_nudge_policy_version(), 2);
-for (const exports of [{}, { sculta_boolean_nudge_policy_version: () => 1 }]) {
-  assert.throws(() => new ScultaEngine({ exports }), /SCULTA_WASM_POLICY_MISMATCH/);
+const engine = await loadSchnapps(wasm, { fresh: true });
+assert.equal(engine.exports.schnapps_boolean_nudge_policy_version(), 2);
+for (const exports of [{}, { schnapps_boolean_nudge_policy_version: () => 1 }]) {
+  assert.throws(() => new SchnappsEngine({ exports }), /SCHNAPPS_WASM_POLICY_MISMATCH/);
 }
 
 const session = engine.createSession();

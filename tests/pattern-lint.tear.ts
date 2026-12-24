@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { radial: boolean; source: "single" | "pair" | "nested" | "stray"; union: boolean };
 const sources = {
@@ -8,8 +8,8 @@ const sources = {
   nested: "box(1,1,1) | array(3,(0,0,2),union=false)",
   stray: "box(1,1,1) | add(box(1,1,1,at=(0,0,2)))",
 };
-const scene = host<ScultaSession, Action, boolean>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, boolean>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { radial, source, union }) {
     const op = radial ? "radial(4,r=4" : "array(4,(3,0,0)";
     s.eval(`p = ${sources[source]} | ${op},union=${union})`, { strict: true });

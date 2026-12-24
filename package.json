@@ -1,5 +1,5 @@
 {
-  "name": "sculta-3d",
+  "name": "schnapps-3d",
   "version": "0.4.7",
   "description": "Lightweight pure-Rust headless 3D polyhedral modeling engine built for AI agents — CLI, ~0.8 MB WASM library, and MCP server.",
   "license": "GPL-3.0-or-later",
@@ -25,28 +25,28 @@
       "types": "./lib/index.d.ts",
       "import": "./lib/workerd.mjs"
     },
-    "./sculta.wasm": {
+    "./schnapps.wasm": {
       "types": "./lib/wasm.d.ts",
-      "default": "./wasm/sculta.wasm"
+      "default": "./wasm/schnapps.wasm"
     },
     "./wasm": {
       "types": "./lib/wasm.d.ts",
-      "default": "./wasm/sculta.wasm"
+      "default": "./wasm/schnapps.wasm"
     },
-    "./wasm/sculta.wasm": "./wasm/sculta.wasm"
+    "./wasm/schnapps.wasm": "./wasm/schnapps.wasm"
   },
   "bin": {
-    "sculta": "bin/sculta.mjs",
-    "sculta-3d": "bin/sculta.mjs",
-    "sculta-mcp": "bin/sculta-mcp.mjs",
-    "sculta-3d-mcp": "bin/sculta-mcp.mjs"
+    "schnapps": "bin/schnapps.mjs",
+    "schnapps-3d": "bin/schnapps.mjs",
+    "schnapps-mcp": "bin/schnapps-mcp.mjs",
+    "schnapps-3d-mcp": "bin/schnapps-mcp.mjs"
   },
   "files": [
     "bin/",
     "lib/",
     "docs/",
-    "wasm/sculta.wasm",
-    "grammar/sculta_pipe.gbnf",
+    "wasm/schnapps.wasm",
+    "grammar/schnapps_pipe.gbnf",
     "SKILL.md",
     "AGENTS.md",
     "llms.txt",
@@ -54,7 +54,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build:wasm": "RUSTFLAGS=\"--remap-path-prefix=$HOME=/home -C target-feature=+simd128\" cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p sculta-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/sculta_wasm.wasm wasm/sculta.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-simd --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int wasm/sculta.wasm -o wasm/sculta.wasm || true)",
+    "build:wasm": "RUSTFLAGS=\"--remap-path-prefix=$HOME=/home -C target-feature=+simd128\" cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p schnapps-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/schnapps_wasm.wasm wasm/schnapps.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-simd --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int wasm/schnapps.wasm -o wasm/schnapps.wasm || true)",
     "test": "node tests/boolean_nudge_policy.mjs && node tests/npm_smoke.mjs && node tests/npm_docs_examples.mjs",
     "test:tear": "tear test tests/*.tear.ts --runs 100 --keep-going"
   },
@@ -73,15 +73,15 @@
     "stl",
     "wasm",
     "rust",
-    "sculta"
+    "schnapps"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wrong-nebula/sculta.git"
+    "url": "git+https://github.com/wrong-nebula/schnapps.git"
   },
-  "homepage": "https://github.com/wrong-nebula/sculta#readme",
+  "homepage": "https://github.com/wrong-nebula/schnapps#readme",
   "bugs": {
-    "url": "https://github.com/wrong-nebula/sculta/issues"
+    "url": "https://github.com/wrong-nebula/schnapps/issues"
   },
   "engines": {
     "node": ">=18.0.0"

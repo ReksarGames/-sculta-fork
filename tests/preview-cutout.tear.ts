@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 import { pixels } from "./preview-png";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "hole" | "glass" | "quad"; scene: boolean };
 
-const preview = host<ScultaSession, Action, boolean>({
-  async open() { return (await loadSculta()).createSession(); },
+const preview = host<SchnappsSession, Action, boolean>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, scene }) {
     const shape = op === "glass" ? 'box(1,1,1) | mat("red", color=(1,0,0), alpha=0.5)'
       : op === "quad" ? "box(10,10,0.1)" : "box(1,2,1) | cut(cyl(0.25,2))";

@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "ring"; closed: boolean; clockwise: boolean; z: number }
   | { op: "cylinder" | "cup" | "axis" | "steps" };
@@ -10,8 +10,8 @@ const controls = {
   axis: "[(0,0),(1,0),(1,2)]",
   steps: "[(30,0),(30,5),(14,5),(14,35),(30,35),(30,40)]",
 };
-const lathe = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const lathe = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, a) {
     if (a.op !== "ring") {
       const result = s.eval(`p = revolve(${controls[a.op]})`, { strict: true });

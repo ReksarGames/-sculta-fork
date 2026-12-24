@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
-const grid = readFileSync(new URL("../crates/sculta-core/tests/fixtures/relief-grid.obj", import.meta.url));
+const grid = readFileSync(new URL("../crates/schnapps-core/tests/fixtures/relief-grid.obj", import.meta.url));
 type Action = { op: "slice"; z: number };
 
-const tile = host<ScultaSession, Action, boolean>({
+const tile = host<SchnappsSession, Action, boolean>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.insertAsset("relief.obj", grid);
     s.eval('units("mm")\nr = load("relief.obj")', { strict: true });
     return s;

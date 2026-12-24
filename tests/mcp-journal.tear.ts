@@ -6,12 +6,12 @@ import { launch } from "./mcp-launch";
 
 type Action = { op: "flag" | "env"; writable: boolean };
 const journal = host<string, Action, string>({
-  open: () => mkdtempSync(join(tmpdir(), "sculta-journal-")),
+  open: () => mkdtempSync(join(tmpdir(), "schnapps-journal-")),
   async act(dir, { op, writable }) {
     const path = writable ? join(dir, "logs", "session.jsonl") : dir;
     const { ok, stderr } = await launch(dir, op === "flag" ? ["--log", path] : [], [
       ["eval", { code: "p = box(1,1,1)" }], ["inspect", {}],
-    ], op === "env" ? { SCULTA_MCP_LOG: path } : {});
+    ], op === "env" ? { SCHNAPPS_MCP_LOG: path } : {});
     if (!ok) return "lost reply";
     if (writable) {
       const lines = readFileSync(path, "utf8").trim().split("\n");

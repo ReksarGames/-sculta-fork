@@ -348,13 +348,13 @@
     {
       "id": "step-allow-partial",
       "kind": "bug",
-      "file": "crates/sculta-cad/tests/step-import.tear.ts",
+      "file": "crates/schnapps-cad/tests/step-import.tear.ts",
       "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAIDAAAAAOAf9E8"
     },
     {
       "id": "step-offset",
       "kind": "bug",
-      "file": "crates/sculta-cad/tests/step-import.tear.ts",
+      "file": "crates/schnapps-cad/tests/step-import.tear.ts",
       "token": "tpbt1_VFBCVAEBOXzfkTRZYa0BAAEDAAAAAFmRS6Q"
     },
     {
@@ -372,31 +372,31 @@
     {
       "id": "step-curve-bore",
       "kind": "bug",
-      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "file": "crates/schnapps-cad/tests/step-curves.tear.ts",
       "token": "tpbt1_VFBCVAEBRgwJutMaEAEBAAIGAAAAAJRbr6o"
     },
     {
       "id": "step-curve-cone",
       "kind": "bug",
-      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "file": "crates/schnapps-cad/tests/step-curves.tear.ts",
       "token": "tpbt1_VFBCVAEBKF0RD4F5daIBAAUGAAAAAL4C2f4"
     },
     {
       "id": "step-curve-flange",
       "kind": "bug",
-      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "file": "crates/schnapps-cad/tests/step-curves.tear.ts",
       "token": "tpbt1_VFBCVAEBz96_0I_Dh5kBAAMGAAAAAP2oFxI"
     },
     {
       "id": "step-curve-frustum",
       "kind": "bug",
-      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "file": "crates/schnapps-cad/tests/step-curves.tear.ts",
       "token": "tpbt1_VFBCVAEBTngcynnD7pkBAAQGAAAAACOigEo"
     },
     {
       "id": "step-curve-torus",
       "kind": "bug",
-      "file": "crates/sculta-cad/tests/step-curves.tear.ts",
+      "file": "crates/schnapps-cad/tests/step-curves.tear.ts",
       "token": "tpbt1_VFBCVAEBF5wjsGWDy3sBAAAGAAAAAPND28U"
     },
     {

@@ -32,8 +32,8 @@ from verify import VerifyResult, verify_mesh
 
 REF_STD_DIR = MAIN_ROOT / "bench/ref_meshes"
 REF_COMPLEX_DIR = MAIN_ROOT / "bench/ref_complex"
-BIN_MAIN = MAIN_ROOT / "target/release/sculta"
-BIN_NEW = WT_ROOT / "target/release/sculta"
+BIN_MAIN = MAIN_ROOT / "target/release/schnapps"
+BIN_NEW = WT_ROOT / "target/release/schnapps"
 
 MODELS = [
     "google/gemini-4-neon",
@@ -57,7 +57,7 @@ def make_sys_prompt(spec: str) -> str:
     )
 
 
-def run_sculta_bin(bin_path: Path, code: str, out_glb: Path) -> Tuple[bool, str, float]:
+def run_schnapps_bin(bin_path: Path, code: str, out_glb: Path) -> Tuple[bool, str, float]:
     t0 = time.perf_counter()
     p = subprocess.run(
         [str(bin_path), "eval", "--strict", "--out", str(out_glb)],
@@ -112,7 +112,7 @@ def run_single_trial(
             tot_cost += float(usage.get("cost") or 0.0)
 
             code = extract_code(reply)
-            exec_ok, diag, _ = run_sculta_bin(bin_path, code, out_glb)
+            exec_ok, diag, _ = run_schnapps_bin(bin_path, code, out_glb)
             vr = (
                 verify_mesh(out_glb, ref_glb, expected_bbox=expected_bbox, check_blender=False)
                 if exec_ok
@@ -132,11 +132,11 @@ def run_single_trial(
 
             messages.append({"role": "assistant", "content": reply})
             if not exec_ok:
-                fb = f"Sculta error (rolled back):\n{diag}\nFix and output ONLY the corrected ```pipe``` block."
+                fb = f"Schnapps error (rolled back):\n{diag}\nFix and output ONLY the corrected ```pipe``` block."
             else:
                 assert vr is not None
                 fb = (
-                    f"Sculta state:\n{diag}\nFailed target check: {', '.join(vr.fail_reasons)} "
+                    f"Schnapps state:\n{diag}\nFailed target check: {', '.join(vr.fail_reasons)} "
                     f"(IoU={vr.volumetric_iou:.3f}). Fix and output ONLY the corrected ```pipe``` block."
                 )
             messages.append({"role": "user", "content": fb})

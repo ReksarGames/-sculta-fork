@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "move" } | { op: "part" | "scene"; view: "quad" | "iso" };
 
-const preview = host<ScultaSession, Action, boolean>({
+const preview = host<SchnappsSession, Action, boolean>({
   async open() {
-    const session = (await loadSculta()).createSession();
+    const session = (await loadSchnapps()).createSession();
     session.eval("p = box(1,2,3)");
     session.exportBytes("png", { size: 64 });
     return session;

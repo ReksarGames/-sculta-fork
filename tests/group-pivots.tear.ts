@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const origins = {
   '"base"': [4, 5, -5],
@@ -9,8 +9,8 @@ const origins = {
 };
 type Action = { pivot: keyof typeof origins; pipe: boolean };
 
-const scene = host<ScultaSession, Action, number[] | string>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, number[] | string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { pivot, pipe }) {
     try {
       const group = pipe ? ' | group("rig", pivot=' : '\ngroup("rig", ["a"], pivot=';

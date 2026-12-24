@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "nest" | "move" | "roundtrip" };
 
-function paths(s: ScultaSession) {
+function paths(s: SchnappsSession) {
   const glb = Buffer.from(s.exportSceneBytes("glb"));
   const doc = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
   const result: string[] = [];
@@ -17,9 +17,9 @@ function paths(s: ScultaSession) {
   return result.sort();
 }
 
-const scene = host<ScultaSession, Action, { before: string[]; after: string[] } | null>({
+const scene = host<SchnappsSession, Action, { before: string[]; after: string[] } | null>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.eval('a = box(1,1,1) | group("house/floor")\nb = box(1,1,1) | move(0,0,2)');
     return s;
   },

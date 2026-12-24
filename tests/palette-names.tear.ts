@@ -1,11 +1,11 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const labels = { '"red"': "red", "1+2": "3", "-0": "0", "1.5": "1.5", '"青"': "青" };
 type Action = { suffix: keyof typeof labels };
 
-const scene = host<ScultaSession, Action, string>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, string>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { suffix }) {
     try {
       s.eval('def tile(n, c) = box(1,1,1) | mat("tile_" + n, color=c)\n' +

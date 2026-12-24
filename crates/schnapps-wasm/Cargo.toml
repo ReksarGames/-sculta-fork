@@ -1,0 +1,18 @@
+[package]
+name = "schnapps-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-dependency WebAssembly core for Schnapps (Node.js, Deno, Bun, and browsers)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+schnapps-core = { path = "../schnapps-core" }
+schnapps-lang = { path = "../schnapps-lang" }
+serde_json = "1"
+
+[lints]
+workspace = true

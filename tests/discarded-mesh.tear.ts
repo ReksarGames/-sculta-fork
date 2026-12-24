@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const cut = "plate | cut(box(1,1,4))";
 const edits = {
@@ -10,9 +10,9 @@ const edits = {
 };
 type Action = { op: keyof typeof edits; strict: boolean };
 
-const scene = host<ScultaSession, Action, boolean>({
+const scene = host<SchnappsSession, Action, boolean>({
   async open() {
-    return (await loadSculta()).createSession();
+    return (await loadSchnapps()).createSession();
   },
   act(s, { op, strict }) {
     s.eval("plate = box(4,4,2)");

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """3-Way Complex Model A/B/C Benchmark:
-  Arm A: Sculta (CLI / MCP — Sculta-Pipe pure-Rust engine)
+  Arm A: Schnapps (CLI / MCP — Schnapps-Pipe pure-Rust engine)
   Arm B: Blender CLI / MCP (Stock headless Blender 5.3 bpy/bmesh)
   Arm C: Blender via Computer Use (Live Blender 5.3 Workbench viewport screenshots + GUI action loop)
 
@@ -9,7 +9,7 @@ All 3 arms are graded identically by the independent trimesh/scipy verifier
 
 Usage:
   OPENROUTER_API_KEY=... python3 bench/eval_complex_abc.py refs       # Build & verify 5 complex ref meshes
-  OPENROUTER_API_KEY=... python3 bench/eval_complex_abc.py run_ab     # Run Arm A (Sculta) & Arm B (Blender CLI/MCP)
+  OPENROUTER_API_KEY=... python3 bench/eval_complex_abc.py run_ab     # Run Arm A (Schnapps) & Arm B (Blender CLI/MCP)
   OPENROUTER_API_KEY=... python3 bench/eval_complex_abc.py run_cua    # Run Arm C (Blender Computer Use)
   python3 bench/eval_complex_abc.py report                            # Print full A/B/C comparison tables
 """
@@ -36,7 +36,7 @@ import tiktoken
 
 BENCH_DIR = Path(__file__).resolve().parent
 ROOT_DIR = BENCH_DIR.parent
-SCULTA_BIN = ROOT_DIR / "target" / "release" / "sculta"
+SCHNAPPS_BIN = ROOT_DIR / "target" / "release" / "schnapps"
 BLENDER_BIN = os.environ.get(
     "BLENDER_BIN", "/Applications/Blender.app/Contents/MacOS/Blender"
 )
@@ -62,7 +62,7 @@ class ComplexTask:
     title: str
     complexity_tags: List[str]
     prompt: str
-    ref_sculta: str
+    ref_schnapps: str
     expected_bbox: Tuple[Tuple[float, float, float], Tuple[float, float, float]]
     iou_threshold: float = 0.85
 
@@ -91,7 +91,7 @@ COMPLEX_TASKS: List[ComplexTask] = [
             "- Cut 4 vertical corner mounting through-holes: radius 0.16 m each, at (X=±1.55, Y=±0.80), passing completely through Z.\n"
             "- Final mesh must be a single watertight manifold solid."
         ),
-        ref_sculta="""manifold = box(4.0, 2.4, 1.6, z0=0)
+        ref_schnapps="""manifold = box(4.0, 2.4, 1.6, z0=0)
   | bevel(vertical, 0.25, segs=3)
   | cut(cyl(0.35, 5.0, axis=x), at=(0, 0, 0.80))
   | cut(cyl(0.28, 2.4), at=[(-1.1, 0, 0.80), (0.0, 0, 0.80), (1.1, 0, 0.80)])
@@ -112,7 +112,7 @@ COMPLEX_TASKS: List[ComplexTask] = [
             "- Continuous central hollow through-passage from Z=0 to Z=2.0: tapered conical inner bore (bottom radius 0.72 m at Z=0.0, top radius 0.42 m at Z=2.0) cleanly piercing both flanges and the central cone.\n"
             "- Final mesh must be a single watertight manifold solid."
         ),
-        ref_sculta="""_bot_flange = cyl(1.40, 0.20, segs=48, z0=0.0)
+        ref_schnapps="""_bot_flange = cyl(1.40, 0.20, segs=48, z0=0.0)
 _body_cone = cone(0.90, 0.58, 1.64, segs=48, z0=0.18)
 _top_flange = cyl(0.95, 0.20, segs=48, z0=1.80)
 _inner_bore = cone(0.75, 0.39, 2.40, segs=48, z0=-0.20)
@@ -139,7 +139,7 @@ reducer = _bot_flange
             "- Cut 1 circular side cable-gland through-hole along the X-axis (radius 0.32 m, centered at Y=0.0, Z=0.85) cleanly through the -X side wall only (X from -2.6 to -1.7).\n"
             "- Final mesh must be a single watertight manifold solid."
         ),
-        ref_sculta="""housing = box(4.4, 3.0, 1.6, z0=0)
+        ref_schnapps="""housing = box(4.4, 3.0, 1.6, z0=0)
   | bevel(vertical, 0.30, segs=3)
   | shell(0.18, open_top=true)
   | add(cyl(0.24, 0.80, segs=24), at=[(-1.60, -0.90, 0.56), (-1.60, 0.90, 0.56), (1.60, -0.90, 0.56), (1.60, 0.90, 0.56)])
@@ -161,7 +161,7 @@ reducer = _bot_flange
             "- Helical screw thread on top of the shank: minor radius 0.32 m, major radius 0.42 m, pitch 0.16 m, 6 full turns (total thread height 0.96 m), starting at Z=1.10 up to Z=2.06.\n"
             "- Final mesh must be a single watertight manifold solid."
         ),
-        ref_sculta="""_head = cyl(0.80, 0.45, segs=6, z0=0.0)
+        ref_schnapps="""_head = cyl(0.80, 0.45, segs=6, z0=0.0)
 _collar = cyl(0.92, 0.12, segs=48, z0=0.43)
 _shank = cyl(0.40, 0.60, segs=36, z0=0.53)
 _th = thread(0.32, 0.42, 0.16, 6) | align_z0(1.10)
@@ -182,7 +182,7 @@ bolt = _head | add(_collar) | add(_shank) | add(_th)
             "- Add 2 continuous roadway parapet walls along the top edges of the deck: each 9.0 m (X) x 0.22 m (Y) x 0.45 m (Z), starting at Z=2.38 (reaching Z=2.83), centered at Y=-1.09 and Y=+1.09.\n"
             "- Final mesh must be a single watertight manifold solid."
         ),
-        ref_sculta="""viaduct = box(9.0, 2.4, 2.4, z0=0.0)
+        ref_schnapps="""viaduct = box(9.0, 2.4, 2.4, z0=0.0)
   | cut(box(1.8, 3.2, 1.2), at=[(-2.8, 0, 0.40), (0.0, 0, 0.40), (2.8, 0, 0.40)])
   | cut(cyl(0.90, 3.2, segs=36, axis=y), at=[(-2.8, 0, 1.00), (0.0, 0, 1.00), (2.8, 0, 1.00)])
   | add(box(9.0, 0.22, 0.45), at=[(0.0, -1.09, 2.605), (0.0, 1.09, 2.605)])
@@ -251,8 +251,8 @@ def call_openrouter(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/wrong-nebula/sculta",
-            "X-Title": "sculta-complex-abc-bench",
+            "HTTP-Referer": "https://github.com/wrong-nebula/schnapps",
+            "X-Title": "schnapps-complex-abc-bench",
         },
         method="POST",
     )
@@ -284,10 +284,10 @@ def extract_code_block(text: str, lang_hint: str = "") -> str:
     return text.strip()
 
 
-def run_sculta_eval(code: str, out_glb: Path) -> Tuple[bool, str, float]:
+def run_schnapps_eval(code: str, out_glb: Path) -> Tuple[bool, str, float]:
     t0 = time.perf_counter()
     res = subprocess.run(
-        [str(SCULTA_BIN), "eval", "--strict", "--out", str(out_glb)],
+        [str(SCHNAPPS_BIN), "eval", "--strict", "--out", str(out_glb)],
         input=code,
         text=True,
         capture_output=True,
@@ -331,8 +331,8 @@ def build_refs():
         png = REF_DIR / f"{t.id}.png"
         t0 = time.perf_counter()
         res = subprocess.run(
-            [str(SCULTA_BIN), "eval", "--strict", "--out", str(glb), "--render", str(png)],
-            input=t.ref_sculta,
+            [str(SCHNAPPS_BIN), "eval", "--strict", "--out", str(glb), "--render", str(png)],
+            input=t.ref_schnapps,
             text=True,
             capture_output=True,
             timeout=30,
@@ -363,14 +363,14 @@ def save_record(rec: Dict[str, Any]):
             f.write(json.dumps(rec) + "\n")
 
 
-def get_sculta_sys_prompt() -> str:
-    spec = subprocess.check_output([str(SCULTA_BIN), "spec"], text=True).strip()
+def get_schnapps_sys_prompt() -> str:
+    spec = subprocess.check_output([str(SCHNAPPS_BIN), "spec"], text=True).strip()
     return (
-        "You are a 3D CAD agent using Sculta (a pure-Rust headless 3D B-rep engine).\n"
+        "You are a 3D CAD agent using Schnapps (a pure-Rust headless 3D B-rep engine).\n"
         "Use right-handed Z-up meters. Always ensure through-cutters exceed the target solid so there are no grazing coplanar cuts, "
         "and overlap unioned solids slightly (e.g. 0.02 m) rather than kissing at zero thickness.\n"
         f"{spec}\n"
-        "Output ONLY a single ```sculta ... ``` code block (no prose outside the block)."
+        "Output ONLY a single ```schnapps ... ``` code block (no prose outside the block)."
     )
 
 
@@ -385,7 +385,7 @@ Requirements:
 
 
 def eval_arm_ab_single(api_key: str, arm: str, model: str, task: ComplexTask, max_turns: int = 3) -> Dict[str, Any]:
-    sys_prompt = get_sculta_sys_prompt() if arm == "sculta" else BLENDER_MCP_SYS_PROMPT
+    sys_prompt = get_schnapps_sys_prompt() if arm == "schnapps" else BLENDER_MCP_SYS_PROMPT
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": sys_prompt},
         {"role": "user", "content": task.prompt},
@@ -411,13 +411,13 @@ def eval_arm_ab_single(api_key: str, arm: str, model: str, task: ComplexTask, ma
         content, usage = call_openrouter(api_key, model, messages, max_tokens=3600, reasoning_effort="low")
         total_prompt_tok += int(usage.get("prompt_tokens", 0))
         total_comp_tok += int(usage.get("completion_tokens", 0))
-        code = extract_code_block(content, "sculta" if arm == "sculta" else "python")
+        code = extract_code_block(content, "schnapps" if arm == "schnapps" else "python")
         total_code_tok += count_toks(code)
         messages.append({"role": "assistant", "content": content})
 
         out_glb.unlink(missing_ok=True)
-        if arm == "sculta":
-            ok, out_txt, exec_ms = run_sculta_eval(code, out_glb)
+        if arm == "schnapps":
+            ok, out_txt, exec_ms = run_schnapps_eval(code, out_glb)
         else:
             ok, out_txt, exec_ms = run_blender_bpy(code, out_glb)
         total_exec_ms += exec_ms
@@ -916,12 +916,12 @@ def run_ab():
     api_key = load_api_key()
     done = load_done_keys()
     jobs = []
-    for arm in ["sculta", "blender_mcp"]:
+    for arm in ["schnapps", "blender_mcp"]:
         for model in MODELS_AB:
             for task in COMPLEX_TASKS:
                 if (arm, model, task.id) not in done:
                     jobs.append((arm, model, task))
-    print(f"=== Running {len(jobs)} Arm A (Sculta) & Arm B (Blender CLI/MCP) complex trials (max_workers=3) ===", flush=True)
+    print(f"=== Running {len(jobs)} Arm A (Schnapps) & Arm B (Blender CLI/MCP) complex trials (max_workers=3) ===", flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
         futs = [ex.submit(eval_arm_ab_single, api_key, arm, model, task) for arm, model, task in jobs]
         for fut in concurrent.futures.as_completed(futs):
@@ -959,7 +959,7 @@ def print_report():
     print("\n" + "=" * 96)
     print("3-WAY COMPLEX MODEL A/B/C SUMMARY (5 Complex Multi-Feature Models)")
     print("=" * 96)
-    for arm in ["sculta", "blender_mcp", "blender_cua"]:
+    for arm in ["schnapps", "blender_mcp", "blender_cua"]:
         rs = by_arm.get(arm, [])
         if not rs:
             continue
@@ -986,7 +986,7 @@ def print_report():
     print("\n--- PER-TASK BREAKDOWN ---")
     for t in COMPLEX_TASKS:
         parts = []
-        for arm in ["sculta", "blender_mcp", "blender_cua"]:
+        for arm in ["schnapps", "blender_mcp", "blender_cua"]:
             rs = [r for r in by_arm.get(arm, []) if r["task_id"] == t.id]
             if rs:
                 p = sum(1 for r in rs if r["passed"])
@@ -998,7 +998,7 @@ def print_report():
     print("\n--- PER-MODEL BREAKDOWN ---")
     models = sorted({r["model"] for r in rows})
     for m in models:
-        for arm in ["sculta", "blender_mcp", "blender_cua"]:
+        for arm in ["schnapps", "blender_mcp", "blender_cua"]:
             rs = [r for r in by_arm.get(arm, []) if r["model"] == m]
             if not rs:
                 continue

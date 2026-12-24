@@ -1,13 +1,13 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "box" | "rollback" | "undo" };
 
 // Compare two public ways to perform the same transaction, without modeling the stack.
 function historyHost(pipe: boolean) {
-  return host<ScultaSession, Action, null, number | null>({
+  return host<SchnappsSession, Action, null, number | null>({
     async open() {
-      const session = (await loadSculta()).createSession();
+      const session = (await loadSchnapps()).createSession();
       session.tx("checkpoint", "empty");
       return session;
     },

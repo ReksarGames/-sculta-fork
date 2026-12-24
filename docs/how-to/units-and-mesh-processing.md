@@ -4,7 +4,7 @@ Use this guide to author dimensionally accurate parts in millimeters or imperial
 
 ## Declare model units inside your script (portable across all surfaces)
 
-Sculta geometry is unitless internally (`1.0` equals one model unit, defaulting to meters). Add `units("mm")` (or `m`, `cm`, `um`, `in`, `ft`) at the top of your `Sculta-Pipe` script so the exact same script behaves identically across the native CLI, `sculta` WASM CLI, MCP server, JS/TS/Edge API, and `sculta-server`:
+Schnapps geometry is unitless internally (`1.0` equals one model unit, defaulting to meters). Add `units("mm")` (or `m`, `cm`, `um`, `in`, `ft`) at the top of your `Schnapps-Pipe` script so the exact same script behaves identically across the native CLI, `schnapps` WASM CLI, MCP server, JS/TS/Edge API, and `schnapps-server`:
 
 ```text
 units("mm")
@@ -13,11 +13,11 @@ enclosure = box(100, 60, 25, z0=0)
   | shell(2.4, open_top=true)
 ```
 
-You can also set the starting unit from outside the script via `--unit` on both CLIs (`sculta` and `sculta`), `{ unit: "mm" }` in the JS/TS API, or `"unit": "mm"` in `sculta-server` (`POST /v1/eval`):
+You can also set the starting unit from outside the script via `--unit` on both CLIs (`schnapps` and `schnapps`), `{ unit: "mm" }` in the JS/TS API, or `"unit": "mm"` in `schnapps-server` (`POST /v1/eval`):
 
 ```bash
-sculta eval --unit mm --out enclosure.3mf enclosure.sculta
-npx sculta-3d eval --unit mm --out enclosure.3mf enclosure.sculta
+schnapps eval --unit mm --out enclosure.3mf enclosure.schnapps
+npx schnapps-3d eval --unit mm --out enclosure.3mf enclosure.schnapps
 ```
 
 ## Verify how each exporter handles your declared unit
@@ -43,7 +43,7 @@ part = load("scan.obj")
 Evaluate and export with the CLI:
 
 ```bash
-sculta eval --strict --out clean.glb --render preview.png cleanup.sculta
+schnapps eval --strict --out clean.glb --render preview.png cleanup.schnapps
 ```
 
 ### Operator checklist for dirty or high-poly meshes
@@ -79,7 +79,7 @@ f 4 1 5 8
 Evaluating under default `--strict` fails with exit code `3`:
 
 ```bash
-printf 'cup = load("open_box.obj")\n' | sculta eval --strict -
+printf 'cup = load("open_box.obj")\n' | schnapps eval --strict -
 # ERR: line 1: invariant violation on 'cup': non-manifold result (WT=false, CW=true, NM=0, NMV=0, B=4, NaN=0); at (0.500, 0.500, 1.000) [4 bad edges, coplanar at z=1.000]. The imported surface is open. Use | solidify(t) to give it thickness (auto-rolled back)
 # exit code: 3
 ```
@@ -87,7 +87,7 @@ printf 'cup = load("open_box.obj")\n' | sculta eval --strict -
 Evaluating with `--no-strict` exits `0`, prints the open-mesh warning, and still writes `.glb`/`.obj`/`.stl`/`.png`/`.svg` outputs:
 
 ```bash
-printf 'cup = load("open_box.obj")\n' | sculta eval --no-strict --out open_box.glb --render open_box.png -
+printf 'cup = load("open_box.obj")\n' | schnapps eval --no-strict --out open_box.glb --render open_box.png -
 # ERR [0.77ms] parts=1
 # - cup: V=8 F=5 WT=BAD NM=0 B=4 g=0 vol=0.833 bbox=[0.00,0.00,0.00]..[1.00,1.00,1.00] size=[1.00,1.00,1.00]
 #   tags: imported(5)
@@ -104,26 +104,26 @@ These extra fields appear only when the corresponding check fails.
 If you want to continue in `--strict` mode, close the open shell inside the same pipeline before assigning it:
 
 ```bash
-printf 'cup = load("open_box.obj") | solidify(0.1)\n' | sculta eval --strict -
+printf 'cup = load("open_box.obj") | solidify(0.1)\n' | schnapps eval --strict -
 # OK [1.80ms] parts=1
 # - cup: V=16 F=14 WT=ok NM=0 B=0 g=0 vol=0.424 ...
 ```
 
 | Workflow step | Open mesh (`B > 0`) | Requirement / notes |
 | --- | --- | --- |
-| `sculta inspect file.obj\|stl\|glb` | Supported | Always exits `0` and reports `WT=BAD`, boundary edge count `B=`, and planar features. A `.glb` with several visual nodes is welded node by node and gets one line per visual node (`parts` in `--json`), so parts that only touch are not reported as one non-manifold mesh. |
+| `schnapps inspect file.obj\|stl\|glb` | Supported | Always exits `0` and reports `WT=BAD`, boundary edge count `B=`, and planar features. A `.glb` with several visual nodes is welded node by node and gets one line per visual node (`parts` in `--json`), so parts that only touch are not reported as one non-manifold mesh. |
 | `load(...)` with `--no-strict` | Supported | Loads the mesh, logs `WARN: ... invalid solid`, and allows transforms (`move`, `rot`, `scale`, `align`), `mat`/`smooth`/`unwrap`, and `.glb`/`.obj`/`.stl`/`.png`/`.svg` export. |
 | `load(...) \| solidify(t)` or `\| remesh(voxel_size=...)` | Supported (heals into a solid) | Produces a closed `WT=ok NM=0 B=0` solid that passes `--strict` (`remesh` requires enclosed 3D volume; use `solidify` on flat sheets). |
-| Default `sculta eval --strict` | Rejected (exit `3`) | Enforces `WT=ok NM=0 B=0`, consistent winding, positive volume, and no self-intersections. |
+| Default `schnapps eval --strict` | Rejected (exit `3`) | Enforces `WT=ok NM=0 B=0`, consistent winding, positive volume, and no self-intersections. |
 | Booleans (`add`, `cut`, `intersect`), `shell`, `bevel` | Requires closed solid | Inside/outside classification assumes watertight, consistently wound solids; under `--no-strict` open operands produce unclosed boundaries (`WT=BAD`). |
 | `bisect` capping | Closed retained loop required | Caps cleanly only where the cut plane intersects closed loops; slicing across open borders leaves open edges. |
 | Watertight CAD / slicer export (`.step`, `.3mf`) | Closed solid recommended | `--no-strict` writes raw faces, but downstream CAD kernels and 3D-printing slicers expect closed `WT=ok` solids. |
 
 ## Normalize assets over HTTP without writing a script
 
-If you run `sculta-server`, use `POST /v1/process` to perform Y-up to Z-up conversion (`"yup": true`), uniform or per-axis scaling (`"scale": 0.001` or `"scale": [sx, sy, sz]`), resting on `z = 0` (`"center_z0": true`), and QEM decimation (`"decimate"` and/or `"target_faces"`) in a single request. See [How to deploy Sculta](deploy-http-server.md).
+If you run `schnapps-server`, use `POST /v1/process` to perform Y-up to Z-up conversion (`"yup": true`), uniform or per-axis scaling (`"scale": 0.001` or `"scale": [sx, sy, sz]`), resting on `z = 0` (`"center_z0": true`), and QEM decimation (`"decimate"` and/or `"target_faces"`) in a single request. See [How to deploy Schnapps](deploy-http-server.md).
 
 ## Related references
 
 - [Reference: Language, units, and formats](../reference/language-and-formats.md)
-- [Reference: CLI (sculta and sculta)](../reference/cli.md)
+- [Reference: CLI (schnapps and schnapps)](../reference/cli.md)

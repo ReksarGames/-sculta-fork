@@ -1,10 +1,10 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { op: "save" | "edit" | "restore" };
-const scene = host<ScultaSession, Action, string>({
+const scene = host<SchnappsSession, Action, string>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.tx("checkpoint", "empty");
     return s;
   },

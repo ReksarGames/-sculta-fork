@@ -1,9 +1,9 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 type Action = { teeth: number; angle: number; thin: boolean };
-const scene = host<ScultaSession, Action, boolean>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, boolean>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { teeth, angle, thin }) {
     const dimensions = thin ? "module=0.81,h=0.27" : "module=0.55,h=0.5";
     const { gear_part, wheel } = s.eval(`gear_part = gear(${teeth},${dimensions},pa=${angle}) | subsurf(1)

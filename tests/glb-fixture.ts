@@ -14,7 +14,7 @@ export function editGlb(bytes: Uint8Array, edit: (doc: any) => void) {
 }
 
 // Embed a PNG in a UV-mapped box so tests exercise the actual GLB image reader.
-export function texturedBox(s: import("../lib/index.mjs").ScultaSession, edit: (doc: any) => void) {
+export function texturedBox(s: import("../lib/index.mjs").SchnappsSession, edit: (doc: any) => void) {
   s.eval('p = box(1,1,1) | unwrap() | mat("label",color=(1,1,1))');
   const png = s.exportBytes("png", { size: 64 });
   const extra = Buffer.alloc(Math.ceil(png.length / 4) * 4);

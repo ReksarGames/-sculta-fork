@@ -1,20 +1,20 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/sculta-core",
-    "crates/sculta-lang",
-    "crates/sculta-cli",
-    "crates/sculta-mcp",
-    "crates/sculta-server",
-    "crates/sculta-wasm",
-    "crates/sculta-print",
-    "crates/sculta-cad",
+    "crates/schnapps-core",
+    "crates/schnapps-lang",
+    "crates/schnapps-cli",
+    "crates/schnapps-mcp",
+    "crates/schnapps-server",
+    "crates/schnapps-wasm",
+    "crates/schnapps-print",
+    "crates/schnapps-cad",
 ]
 default-members = [
-    "crates/sculta-core",
-    "crates/sculta-lang",
-    "crates/sculta-cli",
-    "crates/sculta-mcp",
+    "crates/schnapps-core",
+    "crates/schnapps-lang",
+    "crates/schnapps-cli",
+    "crates/schnapps-mcp",
 ]
 
 [workspace.package]

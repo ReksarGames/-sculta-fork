@@ -1,28 +1,28 @@
 #!/bin/sh
-# Install the native `sculta` CLI and `sculta-mcp` server from the latest GitHub Release.
+# Install the native `schnapps` CLI and `schnapps-mcp` server from the latest GitHub Release.
 # Linux (x86_64, aarch64; static musl) and macOS (Apple Silicon, Intel).
 #
-#   curl -fsSL https://raw.githubusercontent.com/wrong-nebula/sculta/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/wrong-nebula/schnapps/main/scripts/install.sh | sh
 #
-# Env: SCULTA_VERSION=v0.4.7 (default: latest), SCULTA_INSTALL_DIR (default: ~/.local/bin).
-# Windows: use scripts/install.ps1. Anywhere with Node 18+: `npx -y sculta-3d`.
+# Env: SCHNAPPS_VERSION=v0.4.7 (default: latest), SCHNAPPS_INSTALL_DIR (default: ~/.local/bin).
+# Windows: use scripts/install.ps1. Anywhere with Node 18+: `npx -y schnapps-3d`.
 set -eu
 
-REPO="wrong-nebula/sculta"
-VERSION="${SCULTA_VERSION:-latest}"
-DIR="${SCULTA_INSTALL_DIR:-$HOME/.local/bin}"
+REPO="wrong-nebula/schnapps"
+VERSION="${SCHNAPPS_VERSION:-latest}"
+DIR="${SCHNAPPS_INSTALL_DIR:-$HOME/.local/bin}"
 
 os=$(uname -s)
 arch=$(uname -m)
 case "$arch" in
   x86_64|amd64) arch=x86_64 ;;
   arm64|aarch64) arch=aarch64 ;;
-  *) echo "sculta: unsupported CPU '$arch'; use 'npx -y sculta-3d' instead" >&2; exit 1 ;;
+  *) echo "schnapps: unsupported CPU '$arch'; use 'npx -y schnapps-3d' instead" >&2; exit 1 ;;
 esac
 case "$os" in
-  Linux) asset="sculta-linux-$arch-musl.tar.gz" ;;
-  Darwin) asset="sculta-macos-$arch.tar.gz" ;;
-  *) echo "sculta: unsupported OS '$os'; on Windows run scripts/install.ps1, or use 'npx -y sculta-3d'" >&2; exit 1 ;;
+  Linux) asset="schnapps-linux-$arch-musl.tar.gz" ;;
+  Darwin) asset="schnapps-macos-$arch.tar.gz" ;;
+  *) echo "schnapps: unsupported OS '$os'; on Windows run scripts/install.ps1, or use 'npx -y schnapps-3d'" >&2; exit 1 ;;
 esac
 
 if [ "$VERSION" = latest ]; then
@@ -33,7 +33,7 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-echo "sculta: downloading $url"
+echo "schnapps: downloading $url"
 download() {
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL "$1" -o "$2"
@@ -50,18 +50,18 @@ else
   digest=$(shasum -a 256 "$tmp/$asset")
 fi
 if [ -z "$expected" ] || [ "$expected" != "${digest%% *}" ]; then
-  echo "sculta: SHA-256 verification failed for $asset" >&2
+  echo "schnapps: SHA-256 verification failed for $asset" >&2
   exit 1
 fi
-tar -xzf "$tmp/$asset" -C "$tmp" sculta sculta-mcp
+tar -xzf "$tmp/$asset" -C "$tmp" schnapps schnapps-mcp
 mkdir -p "$DIR"
-for bin in sculta sculta-mcp; do
+for bin in schnapps schnapps-mcp; do
   install -m 0755 "$tmp/$bin" "$DIR/$bin"
-  echo "sculta: installed $DIR/$bin"
+  echo "schnapps: installed $DIR/$bin"
 done
 
-"$DIR/sculta" --version
+"$DIR/schnapps" --version
 case ":$PATH:" in
   *":$DIR:"*) ;;
-  *) echo "sculta: add $DIR to your PATH, e.g.  export PATH=\"$DIR:\$PATH\"" ;;
+  *) echo "schnapps: add $DIR to your PATH, e.g.  export PATH=\"$DIR:\$PATH\"" ;;
 esac

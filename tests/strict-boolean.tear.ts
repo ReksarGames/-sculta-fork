@@ -1,13 +1,13 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 const shifted = "p = base | add(box(1,1,1) | rot(0,0,0.0000001), at=(1.499999,1,1.5))";
 const exact = "q = base | add(box(2,2,2), at=(1,0,0))";
 type Action = { op: "reject" | "undo" | "rollback" };
 
-const scene = host<ScultaSession, Action, boolean>({
+const scene = host<SchnappsSession, Action, boolean>({
   async open() {
-    const s = (await loadSculta()).createSession();
+    const s = (await loadSchnapps()).createSession();
     s.eval("base = box(2,2,2)");
     return s;
   },
@@ -21,7 +21,7 @@ const scene = host<ScultaSession, Action, boolean>({
       s.eval(op === "reject" ? "tmp = box(1,1,1)\n" + shifted : exact, { strict: true });
       return false;
     } catch (err) {
-      if (!String(err).includes("SCULTA_BOOLEAN_APPROXIMATE")) return false;
+      if (!String(err).includes("SCHNAPPS_BOOLEAN_APPROXIMATE")) return false;
     }
     if (op === "undo") s.tx("undo");
     if (op === "rollback") s.tx("rollback", "clean");

@@ -1,14 +1,14 @@
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const cli = fileURLToPath(new URL("../bin/sculta-mcp.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/schnapps-mcp.mjs", import.meta.url));
 
 // Each case launches a fresh server with its own working directory and settings.
 export function launch(cwd: string, args: string[], calls: [string, object][], env = {}) {
-  const native = process.env.SCULTA_TEST_MCP;
+  const native = process.env.SCHNAPPS_TEST_MCP;
   return new Promise<{ stderr: string; ok: boolean }>((resolve, reject) => {
     const child = execFile(native || "node", native ? args : [cli, ...args], {
-      cwd, env: { ...process.env, SCULTA_MCP_LOG: "", SCULTA_MCP_ROOT: "", ...env },
+      cwd, env: { ...process.env, SCHNAPPS_MCP_LOG: "", SCHNAPPS_MCP_ROOT: "", ...env },
       timeout: 10000,
     }, (error, stdout, stderr) => {
       if (error) return reject(error);

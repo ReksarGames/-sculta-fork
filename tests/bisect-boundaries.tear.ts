@@ -1,5 +1,5 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { loadSculta, type ScultaSession } from "../lib/index.mjs";
+import { loadSchnapps, type SchnappsSession } from "../lib/index.mjs";
 
 // Cube from -1 to 1 with the last face (the lid) omitted.
 const cube = `v -1 -1 -1
@@ -18,8 +18,8 @@ f 4 1 5 8
 `;
 type Action = { op: "vertical" | "horizontal"; open: boolean; upper: boolean };
 
-const scene = host<ScultaSession, Action, boolean>({
-  async open() { return (await loadSculta()).createSession(); },
+const scene = host<SchnappsSession, Action, boolean>({
+  async open() { return (await loadSchnapps()).createSession(); },
   act(s, { op, open, upper }) {
     s.insertAsset("cube.obj", Buffer.from(open ? cube : cube + "f 5 6 7 8\n"));
     const normal = op === "vertical" ? "(1,0,0)" : "(0,0,1)";
