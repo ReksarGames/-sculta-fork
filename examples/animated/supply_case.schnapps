@@ -1,0 +1,62 @@
+# A field supply case: two latches flip up, the lid swings back on its hinges, the middle canister rises.
+# Preview:    schnapps look --anim open --time 1.6 supply_case.schnapps
+# Video:      schnapps look --anim open --video open.mp4 --orbit 30 supply_case.schnapps
+# Report:     schnapps check supply_case.schnapps
+# Export:     schnapps eval --strict --scene --out supply_case.glb supply_case.schnapps
+_orange = (0.80, 0.36, 0.08)
+_steel = (0.56, 0.58, 0.60)
+_dark = (0.10, 0.11, 0.12)
+
+Body = box(0.60, 0.36, 0.22, z0=0) | bevel(vertical, 0.017, segs=2)
+  | add(box(0.61, 0.37, 0.03, z0=0.165) | bevel(vertical, 0.022, segs=2))
+  | cut(box(0.56, 0.32, 0.22, z0=0.02) | bevel(vertical, 0.008, segs=2))
+  | mat("Shell", color=_orange, metallic=0.1, roughness=0.6)
+Feet = cyl(0.022, 0.012, at=[(-0.24,-0.13,-0.006), (0.24,-0.13,-0.006), (-0.24,0.13,-0.006), (0.24,0.13,-0.006)])
+  | mat("Rubber", color=_dark, roughness=0.9) | parent("Body")
+
+# Foam insert with three wells, and what sits in them.
+Foam = box(0.556, 0.316, 0.10, z0=0.021) | bevel(vertical, 0.006, segs=2)
+  | cut(cyl(0.047, 0.09, at=[(-0.17,0,0.085), (0,0,0.085), (0.17,0,0.085)]))
+  | mat("Foam", color=(0.16,0.17,0.18), roughness=0.95) | parent("Body")
+_can = cyl(0.043, 0.15, z0=0.04) | bevel(top_rim, 0.008, segs=2)
+  | add(cyl(0.018, 0.02, z0=0.19)) | add(cyl(0.045, 0.012, z0=0.10))
+CanLeft = _can | move(-0.17, 0, 0) | mat("CanBlue", color=(0.12,0.30,0.55), metallic=0.6, roughness=0.35) | parent("Body")
+CanMid = _can | mat("CanRed", color=(0.62,0.10,0.08), metallic=0.6, roughness=0.35) | parent("Body")
+CanRight = _can | move(0.17, 0, 0) | mat("CanBlue") | parent("Body")
+
+# Hinge axis: every pivot below is a point on the real axis of its part.
+_hinge = (0, 0.1945, 0.222)
+Hinges = cyl(0.008, 0.09, axis=x, at=[(-0.17, 0.1945, 0.222), (0.17, 0.1945, 0.222)])
+  | mat("Steel", color=_steel, metallic=0.9, roughness=0.35) | parent("Body")
+
+Lid = box(0.60, 0.36, 0.075, z0=0.222) | bevel(vertical, 0.017, segs=2) | bevel(top_rim, 0.010, segs=2)
+  | add(box(0.61, 0.37, 0.022, z0=0.224) | bevel(vertical, 0.022, segs=2))
+  | add(box(0.035, 0.28, 0.008, at=[(-0.20,0,0.299), (-0.10,0,0.299), (0.10,0,0.299), (0.20,0,0.299)]))
+  | cut(box(0.56, 0.32, 0.055, z0=0.222) | bevel(vertical, 0.008, segs=2))
+  | mat("Shell") | pivot(_hinge) | parent("Body")
+Handle = tube([(-0.06,-0.186,0.262), (-0.06,-0.215,0.262), (0.06,-0.215,0.262), (0.06,-0.186,0.262)], r=0.006, segs=10, smooth=4)
+  | mat("Steel") | parent("Lid")
+Label = text3d("SCHNAPPS", height=0.032, depth=0.004) | rot(90, 0, 0) | align(x, center, 0) | align(z, center, 0.09) | align(y, max, -0.179)
+  | mat("Paint", color=(0.95,0.93,0.88), roughness=0.7) | parent("Body")
+
+_latch = box(0.05, 0.007, 0.07) | bevel(sharp, 0.002) | add(box(0.03, 0.012, 0.012, at=(0, -0.004, -0.024)) | bevel(sharp, 0.002))
+LatchL = _latch | move(-0.20, -0.190, 0.215) | mat("Steel") | pivot((-0.20, -0.190, 0.245)) | parent("Lid")
+LatchR = _latch | move(0.20, -0.190, 0.215) | mat("Steel") | pivot((0.20, -0.190, 0.245)) | parent("Lid")
+
+anim("open", length=2.2)
+  | turn("LatchL", axis="-x", keys=[(0.0, 0), (0.25, 135)], ease="out")
+  | turn("LatchR", axis="-x", keys=[(0.15, 0), (0.4, 135)], ease="out")
+  | turn("Lid", axis="-x", keys=[(0.45, 0), (1.25, 110), (1.45, 104)], ease="in_out")
+  | slide("CanMid", dir=z, keys=[(1.4, 0), (2.0, 0.07)], ease="out")
+  | mark("unlatched", 0.4) | mark("open", 1.25)
+
+anim("close", length=1.2)
+  | slide("CanMid", dir=z, keys=[(0, 0.07), (0.3, 0)], ease="in")
+  | turn("Lid", axis="-x", keys=[(0.3, 104), (0.85, 0)], ease="in")
+  | turn("LatchL", axis="-x", keys=[(0.85, 135), (1.0, 0)], ease="in_out")
+  | turn("LatchR", axis="-x", keys=[(0.9, 135), (1.05, 0)], ease="in_out")
+  | mark("shut", 0.85)
+
+collider("Body", "box")
+collider("Lid", "box")
+bake_ao(samples=32, dist=0.2, max_edge=0.05, budget=5000)
