@@ -7,6 +7,11 @@ use serde_json::{json, Value};
 
 /// Keys per second of an eased segment: glTF has no named easing.
 const EASE_RATE: f64 = 30.0;
+/// The same for a segment that swings to and fro.
+const SWING_RATE: f64 = 60.0;
+/// Shakes per second, and their size as a share of the way the whole track goes.
+const SHAKE_RATE: f64 = 10.0;
+const SHAKE_SIZE: f64 = 0.04;
 /// Largest turn between two keys, in degrees: a linear glTF rotation takes the shorter arc.
 const MAX_TURN_STEP: f64 = 120.0;
 /// Largest step, in degrees, while several turns of one part run at once: between two keys a player
@@ -48,6 +53,12 @@ pub enum Ease {
     In,
     Out,
     InOut,
+    /// Goes a tenth too far and comes back.
+    Overshoot,
+    /// Arrives early and swings about the end until it is still.
+    Settle,
+    /// Goes straight and trembles, less and less.
+    Shake,
 }
 
 impl Ease {
@@ -57,16 +68,39 @@ impl Ease {
             "in" => Ok(Self::In),
             "out" => Ok(Self::Out),
             "in_out" => Ok(Self::InOut),
-            _ => Err(format!("unknown ease '{name}' (linear, in, out, in_out)")),
+            "overshoot" => Ok(Self::Overshoot),
+            "settle" => Ok(Self::Settle),
+            "shake" => Ok(Self::Shake),
+            _ => Err(format!("unknown ease '{name}' (linear, in, out, in_out, overshoot, settle, shake)")),
         }
     }
 
     fn apply(self, u: f64) -> f64 {
         match self {
-            Self::Linear => u,
+            // The tremble of a shake is not a share of its segment: see [`Track::new`].
+            Self::Linear | Self::Shake => u,
             Self::In => u * u,
             Self::Out => u * (2.0 - u),
             Self::InOut => u * u * (3.0 - 2.0 * u),
+            Self::Overshoot => 1.0 + (u - 1.0).powi(2) * (2.70158 * (u - 1.0) + 1.70158),
+            Self::Settle => 1.0 - (-6.0 * u).exp() * (1.0 - u) * (4.5 * std::f64::consts::PI * u).cos(),
+        }
+    }
+
+    /// No faster than this many times the straight line.
+    fn slope(self) -> f64 {
+        match self {
+            Self::Linear | Self::Shake => 1.0,
+            Self::In | Self::Out | Self::InOut => 2.0,
+            Self::Overshoot => 5.0,
+            Self::Settle => 12.0,
+        }
+    }
+
+    fn rate(self) -> f64 {
+        match self {
+            Self::Overshoot | Self::Settle | Self::Shake => SWING_RATE,
+            _ => EASE_RATE,
         }
     }
 }
@@ -97,6 +131,7 @@ impl Track {
         if let Some((t, v, _)) = keys.iter().find(|(t, v, _)| !t.is_finite() || !v.is_finite() || *t < 0.0) {
             return Err(format!("bad key ({t}, {v}): time must be 0 or later, and both numbers finite"));
         }
+        let (lo, hi) = keys.iter().fold((v, v), |(lo, hi), k| (lo.min(k.1), hi.max(k.1)));
         let mut baked = vec![(t, v)];
         for w in keys.windows(2) {
             let ((t0, v0, _), (t1, v1, ease)) = (w[0], w[1]);
@@ -104,20 +139,25 @@ impl Track {
                 return Err(format!("keys must go forward in time, but {t1} s follows {t0} s"));
             }
             let mut steps = 1.0_f64;
-            if ease != Ease::Linear && v0 != v1 {
-                steps = ((t1 - t0) * EASE_RATE).ceil().max(1.0);
+            let shake = if ease == Ease::Shake { SHAKE_SIZE * (hi - lo) } else { 0.0 };
+            if ease == Ease::Shake && shake == 0.0 {
+                return Err("a shake is 1/25 of the way the track goes, and all its keys have one value".into());
+            }
+            // Whole swings, so that the shake starts and ends on the straight line.
+            let swings = ((t1 - t0) * SHAKE_RATE).round().max(1.0);
+            if ease != Ease::Linear && (v0 != v1 || shake > 0.0) {
+                steps = ((t1 - t0) * ease.rate()).ceil().max(1.0);
             }
             if matches!(motion, Motion::Turn(_)) {
-                // No easing here is steeper than twice the straight line.
-                let slope = if ease == Ease::Linear { 1.0 } else { 2.0 };
-                steps = steps.max((slope * (v1 - v0).abs() / MAX_TURN_STEP).ceil());
+                let turned = ease.slope() * (v1 - v0).abs() + std::f64::consts::TAU * swings * shake;
+                steps = steps.max((turned / MAX_TURN_STEP).ceil());
             }
             if baked.len() as f64 + steps > MAX_KEYS as f64 {
                 return Err(format!("the track needs more than {MAX_KEYS} keys (too long or too many turns)"));
             }
             for s in 1..steps as usize {
                 let u = s as f64 / steps;
-                baked.push((t0 + (t1 - t0) * u, v0 + (v1 - v0) * ease.apply(u)));
+                baked.push((t0 + (t1 - t0) * u, v0 + (v1 - v0) * ease.apply(u) + shake * (1.0 - u) * (std::f64::consts::TAU * swings * u).sin()));
             }
             baked.push((t1, v1));
         }
@@ -402,7 +442,7 @@ pub(crate) fn turn_keys(times: &[f64], at: impl Fn(f64) -> [f64; 4]) -> Vec<(f64
 }
 
 /// The turn `b`, then the turn `a`.
-fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+pub(crate) fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     let (u, v) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
     let w = v * a[3] + u * b[3] + u.cross(v);
     [w.x, w.y, w.z, a[3] * b[3] - u.dot(v)]

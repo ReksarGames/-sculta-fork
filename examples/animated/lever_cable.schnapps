@@ -1,0 +1,27 @@
+# A wall lever with a cable: the lever is pulled, stops with a little spring, and the cable follows.
+# Preview:  schnapps look --anim pull --time 0.4 lever_cable.schnapps
+# Video:    schnapps look --anim pull --video pull.mp4 lever_cable.schnapps
+# Export:   schnapps eval --strict --scene --out lever_cable.glb lever_cable.schnapps
+Body = box(0.16, 0.05, 0.30, z0=0)
+  | bevel(sharp, 0.006, segs=2)
+  | cut(box(0.03, 0.05, 0.17, at=(0, -0.022, 0.18)))
+  | mat("Paint", color=(0.30, 0.38, 0.42), metallic=0.2, roughness=0.55)
+_steel = (0.62, 0.63, 0.65)
+Pin = cyl(0.006, 0.05, axis=x, at=(0, -0.012, 0.12)) | mat("Steel", color=_steel, metallic=0.9, roughness=0.35) | parent("Body")
+
+_hinge = (0, -0.012, 0.12)
+Lever = tube([(0, -0.012, 0.12), (0, -0.05, 0.19), (0, -0.075, 0.245)], r=0.007, segs=12)
+  | mat("Steel") | pivot(_hinge) | parent("Body")
+Grip = cyl(0.014, 0.07, axis=x, at=(0, -0.078, 0.25)) | bevel(sharp, 0.003, segs=2)
+  | mat("Red", color=(0.6, 0.1, 0.08), roughness=0.4) | parent("Lever")
+Gland = cyl(0.012, 0.016, axis=y, at=(0.055, -0.031, 0.05)) | mat("Steel") | parent("Body")
+
+# The cable leaves the body through the gland and ends in the side of the grip.
+Cable = tube([(0.055, -0.035, 0.05), (0.055, -0.075, 0.045), (0.075, -0.13, 0.08), (0.085, -0.135, 0.17), (0.065, -0.095, 0.235), (0.030, -0.078, 0.25)], r=0.005, segs=10, smooth=8)
+  | mat("Rubber", color=(0.03, 0.03, 0.035), roughness=0.75)
+  | flex("Body", "Lever")
+
+anim("pull", length=1.6)
+  | turn("Lever", axis=x, keys=[(0.1, 0), (0.45, 75, "in"), (1.4, 75, "shake")])
+anim("release", length=1.4)
+  | turn("Lever", axis=x, keys=[(0, 75), (0.6, 0, "overshoot"), (1.3, 0, "shake")])

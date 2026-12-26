@@ -56,13 +56,15 @@ The default `quad` shows front, right, top and isometric views. When a projected
 
 - Native: `schnapps render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 - Native explicit camera: `schnapps render --camera frame.json --out preview.png scene.schnapps`.
-- Part exclusion and compact sheets: `schnapps render --sheet "34,front,left,top" --cols 2 --hide Lid,Glass --out sheet.png scene.schnapps`; `schnapps look --view sheet --tile 256 --cols 3 --hide Lid scene.schnapps` (sheet tiles default to 320 px). In `--hide`, `*` stands for any text (`--hide "Bolt*"`). `collider()` nodes are drawn only with `--colliders` or when named by `--part`, `--focus` or `--highlight`. Transparent materials (`alpha<1`, `transmission`) are drawn blended over what is behind.
+- Part exclusion and compact sheets: `schnapps render --sheet "34,front,left,top" --cols 2 --hide Lid,Glass --out sheet.png scene.schnapps`; `schnapps look --view sheet --tile 256 --cols 3 --hide Lid scene.schnapps` (sheet tiles default to 320 px). In `--hide`, `*` stands for any text (`--hide "Bolt*"`). `collider()` nodes are drawn only with `--colliders` or when named by `--part`, `--focus` or `--highlight`. `--bg white` (or `grey`, `black`, `RRGGBB`) draws a flat background. A tile is a named view, an azimuth or `145:20` (azimuth:elevation). `look`, `check`, `lint` and `render` also open a `.glb`, `.gltf`, `.stl` or `.obj` directly. Transparent materials (`alpha<1`, `transmission`) are drawn blended over what is behind.
   One file describes one frame, e.g.
   `{"eye":[3,-4,2],"target":[0,0,0],"up":[0,0,1],"width":800,"height":600,"ortho_height":4}`.
   Vectors use Schnapps scene units and axes (Z up). Supply exactly one vertical projection
   parameter: `ortho_height` in scene units or `fov_y_degrees` between 0 and 180.
   Each image dimension accepts 1 through 2048 pixels. The near plane is 0.0001 times
   the eye-to-target distance. These frames can be stored in a list for a camera path.
+- Several models in one picture: `schnapps look a.glb b.glb c.schnapps -o all.png` draws one labelled tile per file, each framed on its own; `schnapps look --sheet parts model.schnapps` one per part or top group. `--view "34;left"` gives every model a row of views, `--cols` and `--tile` set the layout.
+- A photo or a perspective three-quarter picture as reference: `schnapps look --view 34 --ref photo.png --align fit scene.schnapps` (also in `check`) searches the camera near the view, angles and perspective, and reports the IoU with the camera it found. The other `--align` modes are orthographic at exactly the given view, also for `34` and `AZ,EL`. The search can hide an error by turning the camera: start from a view within about 30 degrees and confirm sizes on a straight view.
 - Clips of `anim()` (native only): `schnapps look --anim open --time 0.4 -o pose.png scene.schnapps`; `schnapps look --anim open [--video open.mp4] [--frames DIR] [--fps 30] [--orbit 40] scene.schnapps`. `--video` needs `ffmpeg`. See [Animation](../ANIMATION.md#preview).
 - WASM: `schnapps render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 

@@ -197,7 +197,23 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                         break;
                     }
                 }
-                if i < len && matches!(bytes[i], b'|' | b'+' | b'-') {
+                // So does a line after one that ends in an operator, which cannot end a statement.
+                let open = matches!(
+                    out.last(),
+                    Some((
+                        Tok::Pipe
+                            | Tok::Plus
+                            | Tok::Minus
+                            | Tok::Star
+                            | Tok::StarStar
+                            | Tok::Slash
+                            | Tok::SlashSlash
+                            | Tok::Percent
+                            | Tok::Eq,
+                        _
+                    ))
+                );
+                if i < len && (open || matches!(bytes[i], b'|' | b'+' | b'-')) {
                     continue;
                 }
                 out.push((Tok::Newline, line));
@@ -1110,6 +1126,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "fillet2d" => 3,
         "chamfer2d" => 2,
         "offset2d" => 4,
+        "perforate2d" => 3,
         "union2d" | "cut2d" | "intersect2d" => 2,
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => 4,
         "repair" => 4,
@@ -1144,6 +1161,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "worm" => 4,
         "heightfield" => 4,
         "conform" => 5,
+        "knurl" => 2,
+        "web" => 3,
         "load_csv" => 3,
         "load_json" => 2,
         "load_scene" | "load_solid" => 2,
@@ -1159,6 +1178,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "between" | "facing" | "rename" => 2,
         "collider" => 2,
         "occluder" => 1,
+        "empty" => 4,
         "refimage" | "anim" => 2,
         "slope" => 2,
         "include" => 1,
@@ -1177,6 +1197,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "fillet2d" => 2,
         "chamfer2d" => 1,
         "offset2d" => 3,
+        "perforate2d" => 2,
         "union2d" | "cut2d" | "intersect2d" => 1,
         "extrude2d" => 2,
         "hull" => 0,
@@ -1195,8 +1216,11 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "mat" | "material" => 5,
         "mirror" => 2,
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
+        "along" => 2,
+        "groove" => 1,
         "decimate" | "lod" | "remesh" | "group" | "parent" => 1,
         "flat" => 0,
+        "flex" => 2,
         "pivot" => 1,
         "smooth" | "unwrap" | "uv" => 2,
         "uvbox" => 1,
@@ -1284,6 +1308,8 @@ const CALL_NAMES: &[&str] = &[
     "bevel_gear",
     "worm",
     "heightfield",
+    "knurl",
+    "web",
     "conform",
     "load_csv",
     "load_json",
@@ -1304,6 +1330,7 @@ const CALL_NAMES: &[&str] = &[
     "fillet2d",
     "chamfer2d",
     "offset2d",
+    "perforate2d",
     "union2d",
     "cut2d",
     "intersect2d",
@@ -1343,6 +1370,7 @@ const CALL_NAMES: &[&str] = &[
     "rename",
     "collider",
     "occluder",
+    "empty",
     "refimage",
     "anim",
     "tangents",
@@ -1392,6 +1420,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "fillet2d",
     "chamfer2d",
     "offset2d",
+    "perforate2d",
     "union2d",
     "cut2d",
     "intersect2d",
@@ -1422,6 +1451,8 @@ const PIPE_OP_NAMES: &[&str] = &[
     "array",
     "pattern_radial",
     "radial",
+    "along",
+    "groove",
     "decimate",
     "lod",
     "smooth",
@@ -1446,6 +1477,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "pivot",
     "group",
     "parent",
+    "flex",
     "nudge",
     "join",
     "intent",
@@ -1638,6 +1670,10 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "offset2d" => &[
             "points", "pts", "profile", "d", "delta", "dist", "join", "segs", "segments",
         ],
+        "perforate2d" => &[
+            "points", "pts", "profile", "hole", "r", "radius", "pitch", "margin", "stagger", "segs",
+            "segments", "only",
+        ],
         "union2d" | "cut2d" | "intersect2d" => &["a", "b", "other"],
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
             &["a", "b", "other", "r", "radius", "k", "voxel_size", "size"]
@@ -1660,8 +1696,9 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "tol",
             "budget",
             "see_through",
+            "skip",
         ],
-        "bake_wear" => &["edge", "cavity", "samples", "width", "show"],
+        "bake_wear" => &["edge", "cavity", "samples", "width", "show", "skip"],
         "bake_ao_tex" => &[
             "size",
             "margin",
@@ -1727,10 +1764,11 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         ],
         "torus" => &[
             "R", "major", "r", "minor", "segs", "segments", "rings", "rot", "rotate", "at",
-            "center", "z0",
+            "center", "z0", "axis",
         ],
         "revolve" => &[
-            "profile", "points", "pts", "segs", "segments", "rot", "rotate", "at", "center", "z0",
+            "profile", "points", "pts", "segs", "segments", "closed", "axis", "rot", "rotate",
+            "at", "center", "z0",
         ],
         "arc_tube" => &[
             "center",
@@ -1774,6 +1812,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "center",
             "z0",
             "smooth",
+            "bend",
         ],
         "extrude2d" => &[
             "points", "pts", "z0", "z1", "holes", "plane", "rot", "rotate", "at", "center",
@@ -1948,6 +1987,14 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "center",
             "z0",
         ],
+        "knurl" => &[
+            "r", "radius", "h", "height", "size", "t", "thickness", "n", "depth", "d", "pattern",
+            "flat", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0",
+        ],
+        "web" => &[
+            "a", "b", "t", "thickness", "segs", "segments", "holes", "hole_segs", "rot", "rotate",
+            "at", "center", "z0",
+        ],
         "heightfield" => &[
             "source", "path", "file", "grid", "heights", "cell", "cell_x", "cell_y", "base",
             "base_z", "z_scale", "scale_z", "rot", "rotate", "at", "center", "z0",
@@ -2009,6 +2056,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "rename" => &["part", "name"],
         "collider" => &["part", "kind", "shape", "only", "faces", "name"],
         "occluder" => &["part", "mesh", "name"],
+        "empty" => &["name", "at", "rot", "parent"],
         "refimage" => &[
             "path", "file", "view", "crop", "size", "scale", "center", "opacity", "behind", "rot",
             "flip",
@@ -2038,6 +2086,9 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "fillet2d" => &["r", "radius", "segs", "segments"],
         "chamfer2d" => &["d", "dist", "distance"],
         "offset2d" => &["d", "delta", "dist", "join", "segs", "segments"],
+        "perforate2d" => &[
+            "hole", "r", "radius", "pitch", "margin", "stagger", "segs", "segments", "only",
+        ],
         "union2d" | "cut2d" | "intersect2d" => &["other", "b"],
         "extrude2d" => &["z0", "z1", "holes", "rot", "rotate", "at", "center"],
         "bevel" => &[
@@ -2047,7 +2098,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "extrude" => &["faces", "dist", "d"],
         "inset" => &["faces", "amt", "amount", "depth"],
         "subsurf" | "subdiv" => &["levels", "level", "n", "crease"],
-        "rot" | "rotate" | "scale" => &["about"],
+        "rot" | "rotate" => &["about", "to", "from"],
+        "scale" => &["about"],
         "move" | "translate" | "align_z0" | "flat" => &[],
         "color" => &["alpha", "opacity", "a", "faces", "tag"],
         "align" => &["axis", "mode", "val", "to"],
@@ -2080,6 +2132,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "mirror" => &["axis", "union"],
         "pattern_linear" | "array" => &["count", "n", "step", "union"],
         "pattern_radial" | "radial" => &["count", "n", "r", "radius", "axis", "union"],
+        "along" => &["path", "n", "count", "step", "closed", "up", "twist", "plane"],
+        "groove" => &["path", "w", "width", "d", "depth", "shape", "closed", "dir", "plane"],
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
         "smooth" => &["angle", "weighted"],
         "pivot" => &["mode", "at"],
@@ -2127,6 +2181,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         ],
         "group" => &["path", "name", "pivot"],
         "parent" => &["part", "name"],
+        "flex" => &["start", "end", "axis"],
         "nudge" => &["region", "by", "falloff", "curve", "r"],
         "join" => &["other", "weld"],
         "intent" => &["kind", "tag", "intent"],
@@ -2146,6 +2201,8 @@ struct MacroDef {
     params: Vec<MacroParam>,
     body_start: usize,
     body_end: usize,
+    /// `y_up` of the `axes()` in force where it was defined; `None` without one.
+    y_up: Option<bool>,
 }
 
 const MAX_INCLUDE_DEPTH: usize = 16;
@@ -2163,6 +2220,8 @@ struct Parser<'a> {
     current_dir: Option<std::path::PathBuf>,
     include_stack: Vec<String>,
     scene: &'a mut Scene,
+    /// `y_up` as this script's `axes()` set it; `None` before one.
+    axes: Option<bool>,
     vars: HashMap<String, Val>,
     /// Lexical stack for macro parameters and list-comprehension loop variables, searched in
     /// reverse before `vars` to avoid `HashMap` insert/remove churn per call.
@@ -2172,14 +2231,17 @@ struct Parser<'a> {
     current_target: Option<String>,
     pending_group: Option<(String, Option<schnapps_core::Pivot>)>,
     pending_parent: Option<String>,
+    pending_flex: Option<schnapps_core::Flex>,
     bool_read_depth: usize,
     consumed_reads: Vec<String>,
     refined_reads: Vec<String>,
     invariant_err: Option<crate::LangError>,
     /// Latest `mat(name, ...)` definition with arguments per name; `mat(name)` alone reuses it.
     defined_mats: HashMap<String, schnapps_core::Material>,
-    /// Undefined name-only materials already warned about.
-    warned_mats: std::collections::HashSet<String>,
+    /// Materials used by name before any definition, with the first place of each.
+    warned_mats: Vec<(String, String)>,
+    /// Lines whose `cut()` was already reported to miss the part (a macro may run it many times).
+    missed_cut_lines: Vec<usize>,
     /// Parts there were at the last bake: a later clip that moves one warns.
     baked_parts: Vec<String>,
     /// Fresh `(si_ok, manifold_ok, already_stamped)` certificates for the mesh just returned by
@@ -2203,6 +2265,28 @@ fn mesh_tris(m: &PolyMesh) -> usize {
 
 fn is_boolean_op(name: &str) -> bool {
     matches!(name, "add" | "union" | "cut" | "sub" | "diff" | "intersect")
+}
+
+/// Ops that rebuild the faces of a part without moving it away: they drop its per-corner colors,
+/// which `carry_corner_colors` puts back. The deforms interpolate colors in their own cuts.
+fn rebuilds_faces(name: &str) -> bool {
+    matches!(
+        name,
+        "bevel"
+            | "shell"
+            | "offset"
+            | "extrude"
+            | "inset"
+            | "subsurf"
+            | "subdiv"
+            | "solidify"
+            | "repair"
+            | "remesh"
+            | "bisect"
+            | "decimate"
+            | "lod"
+            | "hull"
+    )
 }
 
 fn val_is_truthy(v: &Val) -> bool {
@@ -2480,8 +2564,24 @@ fn is_smooth_boolean_op(name: &str) -> bool {
 fn is_sketch_pipe_op(name: &str) -> bool {
     matches!(
         name,
-        "fillet2d" | "chamfer2d" | "offset2d" | "union2d" | "cut2d" | "intersect2d" | "extrude2d"
+        "fillet2d"
+            | "chamfer2d"
+            | "offset2d"
+            | "perforate2d"
+            | "union2d"
+            | "cut2d"
+            | "intersect2d"
+            | "extrude2d"
     )
+}
+
+/// Turn the meshes in `v` into Y-up script coordinates, or back into Z-up ones.
+fn turn_val(v: &mut Val, to_y_up: bool) {
+    match v {
+        Val::Mesh(m) => schnapps_core::scene::turn_axes(Arc::make_mut(m), to_y_up),
+        Val::List(items) => items.iter_mut().for_each(|v| turn_val(v, to_y_up)),
+        _ => {}
+    }
 }
 
 fn loop_2d_to_val(pts: Vec<(f64, f64)>) -> Val {
@@ -2759,6 +2859,18 @@ impl<'a> Parser<'a> {
                 "line {line}: '{name} = {sel}' evaluates to selector keyword '{sel}', not a part; exporting '{fallback}'"
             ));
         }
+        // A name used before its definition takes the definition that came later.
+        for (name, ctx) in std::mem::take(&mut self.warned_mats) {
+            match self.defined_mats.get(&name) {
+                Some(mat) => {
+                    self.scene.define_named_material(mat);
+                }
+                None => self.scene.push_warning(format!(
+                    "{ctx}: mat(\"{name}\") with only a name reuses a material, but none named \"{name}\" is defined yet; \
+                     using the default grey. Define it once with its arguments, e.g. mat(\"{name}\", color=(0.7,0.7,0.7), roughness=0.5) on a line of its own"
+                )),
+            }
+        }
         for (part, mat, n) in self.scene.uvbox_untextured_faces() {
             self.scene.push_warning(format!(
                 "part '{part}': {n} face(s) of textured material '{mat}' had no UVs (the image would be dropped); \
@@ -2961,6 +3073,7 @@ impl<'a> Parser<'a> {
         self.current_target = None;
         self.pending_group = None;
         self.pending_parent = None;
+        self.pending_flex = None;
         self.consumed_reads.clear();
         self.refined_reads.clear();
         // Check `def name(p1, p2=default) = expr`
@@ -3068,6 +3181,15 @@ impl<'a> Parser<'a> {
                                 self.map_scene_err(&ctx, e)
                             })?;
                         }
+                        if let Some(flex) = self.pending_flex.take() {
+                            let warning = self.scene.set_flex(&name, flex).map_err(|e| {
+                                let ctx = format!("line {stmt_line}");
+                                self.map_scene_err(&ctx, e)
+                            })?;
+                            if let Some(warning) = warning {
+                                self.scene.push_warning(format!("line {stmt_line}: {warning}"));
+                            }
+                        }
                         crate::bare_expr::mark_provenance(
                             self.scene,
                             &name,
@@ -3148,6 +3270,16 @@ impl<'a> Parser<'a> {
                 );
             }
             Val::Mesh(_) => {
+                let list_to_group = matches!(self.toks[expr_start].0, Tok::LBracket)
+                    && self.toks[expr_start..self.pos].windows(2).any(
+                        |w| matches!(&w[..], [(Tok::Pipe, _), (Tok::Ident(op), _)] if op == "group"),
+                    );
+                if list_to_group {
+                    return Err(format!(
+                        "line {stmt_line}: a list piped into group() makes a new mesh, not a group of the parts. \
+                         Name the parts instead: group(\"Group\", [\"A\", \"B\"])"
+                    ));
+                }
                 let head = match &self.toks[expr_start..self.pos] {
                     // Reading an existing part does not create geometry.
                     [(Tok::Ident(id), _)] if self.scene.has_part(id) => return Ok(()),
@@ -3183,8 +3315,9 @@ impl<'a> Parser<'a> {
                 ))
             }
         };
-        // `slope` became a face selector in 0.5: scripts with their own `def slope(..)` keep working.
-        if is_builtin_name(&macro_name) && macro_name != "slope" {
+        // Names that became built-in in 0.5: scripts with their own `def slope(..)` keep working.
+        let late = ["slope", "knurl", "web", "along", "groove", "perforate2d"];
+        if is_builtin_name(&macro_name) && !late.contains(&macro_name.as_str()) {
             return Err(format!(
                 "line {def_line}: cannot redefine built-in '{macro_name}' (it is a built-in op/function); pick a prefixed name such as 'my_{macro_name}' or 'k_{macro_name}'"
             ));
@@ -3302,6 +3435,7 @@ impl<'a> Parser<'a> {
             params,
             body_start,
             body_end,
+            y_up: self.axes,
         });
         if let Some(existing) = self.macros.iter_mut().find(|(k, _)| k == &macro_name) {
             existing.1 = def;
@@ -4601,7 +4735,7 @@ impl<'a> Parser<'a> {
         &mut self,
         name: &str,
         mdef: &MacroDef,
-        pos: Vec<Val>,
+        mut pos: Vec<Val>,
         mut kw: KwArgs,
         line: usize,
     ) -> Result<Val, String> {
@@ -4639,6 +4773,15 @@ impl<'a> Parser<'a> {
             }
         }
 
+        // A macro written under other axes() runs in its own: meshes are turned on the way in and out.
+        // shortcut: points are not, three numbers may be anything; pass them in the macro's axes.
+        let own = self.scene.export_settings.y_up;
+        let frame = mdef.y_up.filter(|&f| f != own);
+        if let Some(f) = frame {
+            pos.iter_mut().for_each(|v| turn_val(v, f));
+            kw.0.iter_mut().for_each(|(_, v)| turn_val(v, f));
+            self.scene.export_settings.y_up = f;
+        }
         let saved_toks = std::mem::replace(&mut self.toks, Arc::clone(&mdef.toks));
         let saved_pos = self.pos;
         let locals_mark = self.locals.len();
@@ -4646,7 +4789,7 @@ impl<'a> Parser<'a> {
         let mut pos_buf = pos;
         let mut pos_drain = pos_buf.drain(..);
 
-        let result: Result<Val, String> = (|| {
+        let mut result: Result<Val, String> = (|| {
             for param in &mdef.params {
                 let val = if let Some(v) = pos_drain.next() {
                     v
@@ -4696,6 +4839,13 @@ impl<'a> Parser<'a> {
         self.toks = saved_toks;
         self.pos = saved_pos;
         self.macro_depth = self.macro_depth.saturating_sub(1);
+        if frame.is_some() {
+            self.scene.export_settings.y_up = own;
+            self.last_fresh_certs = None;
+            if let Ok(v) = &mut result {
+                turn_val(v, own);
+            }
+        }
         result
     }
 
@@ -5542,7 +5692,8 @@ impl<'a> Parser<'a> {
             | "superellipse" | "lens" => {
                 return self.eval_sketch2d_prim_call(name, &pos, &kw, &ctx);
             }
-            "fillet2d" | "chamfer2d" | "offset2d" | "union2d" | "cut2d" | "intersect2d" => {
+            "fillet2d" | "chamfer2d" | "offset2d" | "perforate2d" | "union2d" | "cut2d"
+            | "intersect2d" => {
                 return self.eval_sketch2d_op_call(name, pos, kw, line, &ctx);
             }
             "section" => {
@@ -5664,7 +5815,7 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.get("up"))
                     .ok_or(format!("{ctx}: missing frame (\"y_up\" or \"z_up\")"))?
                     .as_str(&ctx)?;
-                self.scene.export_settings.y_up = match up.trim().to_ascii_lowercase().as_str() {
+                let y_up = match up.trim().to_ascii_lowercase().as_str() {
                     "y_up" | "y" | "yup" => true,
                     "z_up" | "z" | "zup" => false,
                     other => {
@@ -5673,6 +5824,8 @@ impl<'a> Parser<'a> {
                         ))
                     }
                 };
+                self.scene.export_settings.y_up = y_up;
+                self.axes = Some(y_up);
                 return Ok(Val::Bool(true));
             }
             "camera" => {
@@ -5890,6 +6043,21 @@ impl<'a> Parser<'a> {
                         None => d,
                     })
                 };
+                let skip: Vec<String> = match kw.get("skip") {
+                    None => Vec::new(),
+                    Some(Val::List(items)) => {
+                        items.iter().map(|v| v.as_str(&ctx).map(str::to_string)).collect::<Result<_, _>>()
+                            .map_err(|_| format!("{ctx}: skip= takes part names in quotes, e.g. skip=[\"Glass\", \"Lamp\"]"))?
+                    }
+                    Some(v) => vec![v.as_str(&ctx).map(str::to_string).map_err(|_| {
+                        format!("{ctx}: skip= takes part names in quotes, e.g. skip=[\"Glass\", \"Lamp\"]")
+                    })?],
+                };
+                let tris = |scene: &Scene| -> usize {
+                    scene.part_names().iter().filter_map(|n| scene.get_part(n).ok())
+                        .flat_map(|m| &m.faces).map(|f| f.verts.len().saturating_sub(2)).sum()
+                };
+                let before = tris(self.scene);
                 let n = if name == "bake_ao" {
                     let d = schnapps_core::bake::AoParams::default();
                     let p = schnapps_core::bake::AoParams {
@@ -5908,7 +6076,7 @@ impl<'a> Parser<'a> {
                             .transpose()?
                             .unwrap_or(false),
                     };
-                    self.scene.bake_parts(Some(&p), None)
+                    self.scene.bake_parts_except(Some(&p), None, &skip)
                 } else {
                     let d = schnapps_core::bake::WearParams::default();
                     let p = schnapps_core::bake::WearParams {
@@ -5922,7 +6090,7 @@ impl<'a> Parser<'a> {
                             .transpose()?
                             .unwrap_or(false),
                     };
-                    self.scene.bake_parts(None, Some(&p))
+                    self.scene.bake_parts_except(None, Some(&p), &skip)
                 }
                 .map_err(|e| format!("{ctx}: {e}"))?;
                 let (names, st) = n;
@@ -5955,8 +6123,16 @@ impl<'a> Parser<'a> {
                             u.worst
                         ),
                     };
+                    let times = (before + st.total()) as f64 / before.max(1) as f64;
+                    let heavy = if times >= 3.0 {
+                        format!(
+                            "; the model is now {times:.1} times as heavy, a lower budget= or a larger max_edge= or tol= keeps it light"
+                        )
+                    } else {
+                        String::new()
+                    };
                     self.scene.push_note(format!(
-                        "{ctx}: AO refinement added {} triangles ({why}): {parts}",
+                        "{ctx}: AO refinement added {} triangles ({why}): {parts}{heavy}",
                         st.total()
                     ));
                 }
@@ -6331,6 +6507,32 @@ impl<'a> Parser<'a> {
             }
             // Bake-only geometry: a part (moved out of the scene) or a helper mesh that casts AO in
             // bake_ao/bake_ao_tex but is never exported, rendered or refined.
+            // A node without a mesh in the exported tree.
+            "empty" => {
+                let name = kw
+                    .get("name")
+                    .or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing node name, e.g. empty(\"ScreenAnchor\", at=(0,0,1))"))?
+                    .as_str(&ctx)?
+                    .to_string();
+                let v3 = |k: &str, i: usize| {
+                    kw.get(k).or_else(|| pos.get(i)).map_or(Ok(Vec3::ZERO), |v| v.as_vec3(&ctx))
+                };
+                let (at, rot) = (v3("at", 1)?, v3("rot", 2)?);
+                if !at.is_finite() || !rot.is_finite() {
+                    return Err(format!("{ctx}: at= and rot= must be finite"));
+                }
+                let parent = kw
+                    .get("parent")
+                    .or_else(|| pos.get(3))
+                    .map(|v| v.as_str(&ctx).map(str::to_string))
+                    .transpose()?;
+                let frame = schnapps_core::instancing::Trs::from_translation_rot_deg_scale(at, rot, Vec3::splat(1.0));
+                self.scene
+                    .set_empty(&name, schnapps_core::scene::EmptyNode { frame, parent })
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::Bool(true));
+            }
             "occluder" => {
                 let v = kw
                     .get("part")
@@ -6682,11 +6884,17 @@ impl<'a> Parser<'a> {
                 let saved_toks = std::mem::replace(&mut self.toks, inc_toks);
                 let saved_pos = std::mem::replace(&mut self.pos, 0);
                 let saved_dir = std::mem::replace(&mut self.current_dir, next_dir);
+                let own_axes = self.axes;
                 let run_res = self.run_stmts();
                 self.toks = saved_toks;
                 self.pos = saved_pos;
                 self.current_dir = saved_dir;
                 self.include_stack.pop();
+                // A library's axes are its own.
+                if let Some(y_up) = own_axes {
+                    self.scene.export_settings.y_up = y_up;
+                    self.axes = own_axes;
+                }
                 run_res.map_err(|e| format!("{ctx}: in '{path}': {e}"))?;
                 return Ok(Val::Bool(true));
             }
@@ -6813,7 +7021,24 @@ impl<'a> Parser<'a> {
             | "mat" | "material" | "color" | "decimate" | "lod" | "smooth" | "flat"
             | "solidify" | "deform" | "unwrap" | "uv" | "box_uv" | "tangents" | "decal_anchor"
             | "anchor" | "vcolor" | "bake_color" | "remesh" | "bisect" | "imprint" | "grid_on"
-            | "pivot" | "intent" | "conform" | "shrinkwrap" | "uvbox" | "uvplanar" | "uvrect" | "nudge" | "join" => {
+            | "pivot" | "intent" | "conform" | "shrinkwrap" | "uvbox" | "uvplanar" | "uvrect" | "nudge" | "join" | "along" | "groove" => {
+                if matches!(name, "mat" | "material")
+                    && matches!(pos.first(), None | Some(Val::Str(_)))
+                    && (!pos.is_empty() || kw.contains_key("name"))
+                {
+                    // No mesh: a line of its own that defines the material for later name-only uses.
+                    if let Some(target) = &self.current_target {
+                        return Err(format!("{ctx}: this defines a material and makes no part; write mat(...) on a line of its own, or {target} = part | mat(...)"));
+                    }
+                    if pos.len() + kw.len() < 2 {
+                        return Err(format!("{ctx}: to define a material give its arguments, e.g. mat(\"Steel\", color=(0.6,0.6,0.65), metallic=0.8, roughness=0.4); to use it write part | mat(\"Steel\")"));
+                    }
+                    if kw.contains_key("faces") || kw.contains_key("tag") {
+                        return Err(format!("{ctx}: faces= needs a part: part | mat(..., faces=...)"));
+                    }
+                    self.apply_pipe_op_inner(PolyMesh::new(), name, pos, kw, line)?;
+                    return Ok(Val::Bool(true));
+                }
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -6976,16 +7201,26 @@ impl<'a> Parser<'a> {
                 } else {
                     (96, 48)
                 };
-                schnapps_core::primitives::make_torus_with_max_segs(
+                let mut m = schnapps_core::primitives::make_torus_with_max_segs(
                     maj, min, segs, rings, max_maj, max_min, op_id,
-                )
+                );
+                orient_along_axis(&mut m, kw.get("axis"), &ctx)?;
+                m
             }
             "revolve" => {
                 let prof_val = kw
                     .get_any(&["profile", "points", "pts"])
                     .or(pos.first())
                     .ok_or(format!("{ctx}: missing profile list"))?;
-                let prof = parse_revolve_profile(prof_val, &ctx)?;
+                let mut prof = parse_revolve_profile(prof_val, &ctx)?;
+                if kw
+                    .get("closed")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false)
+                {
+                    prof.extend(prof.first().copied());
+                }
                 let segs_req =
                     whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 let max_r = prof.iter().map(|&(r, _)| r.abs()).fold(0.0_f64, f64::max);
@@ -6995,12 +7230,18 @@ impl<'a> Parser<'a> {
                 } else {
                     128
                 };
-                let (mesh, warning) = schnapps_core::primitives::make_revolve_with_max_segs(
+                let (mut mesh, warning) = schnapps_core::primitives::make_revolve_with_max_segs(
                     &prof, segs, max_segs, op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(msg) = warning {
                     self.scene.push_warning(format!("line {line}: {msg}"));
+                }
+                // The profile's z runs along +axis: a revolve has a top and a bottom, unlike cyl().
+                if matches!(kw.get("axis"), Some(Val::Str(a) | Val::BareAxis(a)) if a.eq_ignore_ascii_case("y")) {
+                    mesh.rotate_deg(-90.0, 0.0, 0.0);
+                } else {
+                    orient_along_axis(&mut mesh, kw.get("axis"), &ctx)?;
                 }
                 mesh
             }
@@ -7034,7 +7275,25 @@ impl<'a> Parser<'a> {
                     .or(pos.first())
                     .ok_or(format!("{ctx}: missing points"))?
                     .as_vec3_list(&ctx)?;
-                let r = get_num_any(1, &["r", "radius"], Some(0.08))?;
+                // r=[...]: one radius per path point.
+                let radii = match kw.get_any(&["r", "radius"]).or(pos.get(1)) {
+                    Some(v @ (Val::List(_) | Val::Num3(_))) => {
+                        let radii = parse_opt_scales(Some(v), &ctx)?.unwrap_or_default();
+                        if radii.len() != pts.len() {
+                            return Err(format!(
+                                "{ctx}: r=[...] takes one radius per path point: got {} for {} points",
+                                radii.len(),
+                                pts.len()
+                            ));
+                        }
+                        Some(radii)
+                    }
+                    _ => None,
+                };
+                let r = match &radii {
+                    Some(radii) => radii.iter().copied().fold(0.0, f64::max),
+                    None => get_num_any(1, &["r", "radius"], Some(0.08))?,
+                };
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(12.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "tube", "segs", segs, 6, 64);
                 let closed = kw
@@ -7048,30 +7307,59 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(1.0);
-                let scales = parse_opt_scales(kw.get("scales"), &ctx)?;
+                let mut scales = parse_opt_scales(kw.get("scales"), &ctx)?;
                 if has_scale_end && scales.is_some() {
                     return Err(format!(
                         "{ctx}: pass either 'scales' or 'scale_end'/'taper', not both"
                     ));
                 }
+                if let Some(radii) = radii {
+                    if has_scale_end || scales.is_some() {
+                        return Err(format!(
+                            "{ctx}: r=[...] already sets the radius of every point; drop 'scales'/'scale_end'"
+                        ));
+                    }
+                    if r <= 0.0 {
+                        return Err(format!("{ctx}: r=[...] needs a radius > 0"));
+                    }
+                    scales = Some(radii.iter().map(|x| x / r).collect());
+                }
                 let cap = parse_sweep_cap(kw.get("cap"), &ctx)?;
-                if scales.is_some()
+                let tapered = scales.is_some()
                     || cap != schnapps_core::curves::SweepCap::Flat
-                    || (scale_end - 1.0).abs() > 1e-6
-                {
-                    schnapps_core::curves::make_tube_tapered(
-                        &pts,
-                        r,
-                        segs,
-                        closed,
-                        scale_end,
-                        scales.as_deref(),
-                        cap,
-                        op_id,
-                    )
-                    .map_err(|e| format!("{ctx}: {e}"))?
-                } else {
+                    || (scale_end - 1.0).abs() > 1e-6;
                 let smooth = whole_count(get_num_any(usize::MAX, &["smooth"], Some(0.0))?, &ctx)?;
+                let mut pts = pts;
+                if let Some(v) = kw.get("bend") {
+                    let bend = v.as_num(&ctx)?;
+                    if !bend.is_finite() || bend <= 0.0 {
+                        return Err(format!("{ctx}: bend= is the elbow radius and must be > 0"));
+                    }
+                    if smooth > 0 {
+                        return Err(format!(
+                            "{ctx}: use bend= (straight runs with round elbows) or smooth= (one curve through the points), not both"
+                        ));
+                    }
+                    let mut closed_pts = closed;
+                    if pts.len() > 3 && (pts[0] - pts[pts.len() - 1]).len() < r * 1e-6 {
+                        pts.pop();
+                        closed_pts = true;
+                    }
+                    let (mut path, src, least) =
+                        schnapps_core::primitives::bend_corners(&pts, bend, closed_pts);
+                    if least < bend * 0.999 {
+                        self.scene.push_warning(format!(
+                            "line {line}: tube: bend={bend} does not fit between the points; the tightest elbow got {least:.4}"
+                        ));
+                    }
+                    if let Some(sc) = scales.as_mut().filter(|sc| sc.len() == pts.len()) {
+                        *sc = src.iter().map(|&i| sc[i]).collect();
+                    }
+                    if closed_pts && !closed {
+                        path.push(path[0]); // stays a loop for the sweep
+                    }
+                    pts = path;
+                }
                 // Path cap is 256 points; spread what is left over the segments.
                 let seg_n = pts.len().saturating_sub(if closed { 0 } else { 1 }).max(1);
                 let mut n = smooth
@@ -7084,25 +7372,38 @@ impl<'a> Parser<'a> {
                 }
                 // A bend tighter than r makes the sweep fold; the kernel rejects that, so halve
                 // the spline density until it fits and say so.
-                let cap = n;
+                let most = n;
                 let tube = loop {
                     let path = if n > 0 {
                         schnapps_core::primitives::catmull_rom_path(&pts, n, closed)
                     } else {
                         pts.clone()
                     };
-                    match schnapps_core::primitives::make_tube(&path, r, segs, closed, op_id) {
+                    let built = if tapered {
+                        schnapps_core::curves::make_tube_tapered(
+                            &path,
+                            r,
+                            segs,
+                            closed,
+                            scale_end,
+                            scales.as_deref(),
+                            cap,
+                            op_id,
+                        )
+                    } else {
+                        schnapps_core::primitives::make_tube(&path, r, segs, closed, op_id)
+                    };
+                    match built {
                         Err(_) if n > 0 => n /= 2,
                         res => break res,
                     }
                 };
-                if n < cap {
+                if n < most {
                     self.scene.push_warning(format!(
                         "tube: smooth lowered to {n} — a bend is tighter than r={r}; spread the points or lower r"
                     ));
                 }
                 tube.map_err(|e| format!("{ctx}: {e}"))?
-                }
             }
             "extrude2d" => {
                 let prof_val = kw
@@ -7226,6 +7527,65 @@ impl<'a> Parser<'a> {
                     &sections, segs, thickness, align, interp, steps, op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "knurl" => {
+                use schnapps_core::pattern::{make_knurl, KnurlBody, KnurlPattern};
+                let pattern = match kw.get("pattern").map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("diamond") {
+                    "diamond" => KnurlPattern::Diamond,
+                    "ribs" => KnurlPattern::Ribs,
+                    "rings" => KnurlPattern::Rings,
+                    other => return Err(format!("{ctx}: unknown pattern '{other}' (use diamond, ribs, rings)")),
+                };
+                let body = match kw.get("size") {
+                    Some(Val::List(v)) if v.len() == 2 => KnurlBody::Plate {
+                        w: v[0].as_num(&ctx)?,
+                        l: v[1].as_num(&ctx)?,
+                        t: kw
+                            .get_any(&["t", "thickness"])
+                            .ok_or_else(|| format!("{ctx}: a plate needs t="))?
+                            .as_num(&ctx)?,
+                    },
+                    Some(_) => return Err(format!("{ctx}: size is (width, length) of a plate")),
+                    None => {
+                        let segs = whole_count(get_num_any(9, &["segs", "segments"], Some(32.0))?, &ctx)?;
+                        warn_if_clamped(self.scene, "knurl", "segs", segs, 3, 128);
+                        KnurlBody::Cylinder {
+                            r: get_num_any(0, &["r", "radius"], None)?,
+                            h: get_num_any(1, &["h", "height"], None)?,
+                            segs,
+                        }
+                    }
+                };
+                let n = whole_count(get_num_any(9, &["n"], Some(24.0))?, &ctx)?;
+                let depth = kw.get_any(&["depth", "d"]).map(|v| v.as_num(&ctx)).transpose()?;
+                let flat = get_num_any(9, &["flat"], Some(0.4))?;
+                let mut m = make_knurl(body, pattern, n, depth, flat, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                orient_along_axis(&mut m, kw.get("axis"), &ctx)?;
+                m
+            }
+            "web" => {
+                let curve = |key: &str, i: usize| {
+                    kw.get(key)
+                        .or(pos.get(i))
+                        .ok_or_else(|| format!("{ctx}: missing curve {key}, a list of 3D points"))?
+                        .as_vec3_list(&ctx)
+                };
+                let segs = whole_count(get_num_any(9, &["segs", "segments"], Some(16.0))?, &ctx)?;
+                warn_if_clamped(self.scene, "web", "segs", segs, 1, 64);
+                let hole_segs = whole_count(get_num_any(9, &["hole_segs"], Some(16.0))?, &ctx)?;
+                warn_if_clamped(self.scene, "web", "hole_segs", hole_segs, 3, 64);
+                let holes: Vec<(f64, f64, f64)> = kw
+                    .get("holes")
+                    .map(|v| v.as_vec3_list(&ctx))
+                    .transpose()?
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|p| (p.x, p.y, p.z))
+                    .collect();
+                let t = get_num_any(2, &["t", "thickness"], None)?;
+                schnapps_core::pattern::make_web(&curve("a", 0)?, &curve("b", 1)?, t, segs, &holes, hole_segs.clamp(3, 64), op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
             }
             "sheet" => {
                 let rows_val = kw
@@ -8375,6 +8735,45 @@ impl<'a> Parser<'a> {
                 }
                 Ok(region_2d_to_val(out))
             }
+            "perforate2d" => {
+                let hole = kw
+                    .get_any(&["hole", "r", "radius"])
+                    .or(pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing hole radius r (or a 2D shape about the origin)"))?;
+                let hole = match hole {
+                    Val::Num(r) => {
+                        let segs = kw.get_any(&["segs", "segments"]).map(|v| v.as_num(&ctx)).transpose()?;
+                        let segs = whole_count(segs.unwrap_or(6.0), &ctx)?;
+                        warn_if_clamped(self.scene, "perforate2d", "segs", segs, 3, 64);
+                        schnapps_core::sketch2d::circle_2d(*r, (0.0, 0.0), segs.clamp(3, 64))
+                            .map_err(|e| format!("{ctx}: {e}"))?
+                    }
+                    shape => shape.as_vec2_list(&ctx)?,
+                };
+                let flag = |key: &str, default: bool| {
+                    Ok::<_, String>(kw.get(key).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(default))
+                };
+                let stagger = flag("stagger", true)?;
+                let pitch = match kw.get("pitch").or(pos.get(1)) {
+                    Some(Val::Num(p)) => (*p, if stagger { *p * 0.75_f64.sqrt() } else { *p }),
+                    Some(Val::List(v)) if v.len() == 2 => (v[0].as_num(&ctx)?, v[1].as_num(&ctx)?),
+                    _ => return Err(format!("{ctx}: missing pitch, the distance between hole centres (a number, or (px, py))")),
+                };
+                let margin = match kw.get("margin") {
+                    Some(v) => v.as_num(&ctx)?,
+                    // As wide as the bridge between two holes of a row.
+                    None => {
+                        let xs = hole.iter().map(|p| p.0);
+                        pitch.0 - (xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min))
+                    }
+                };
+                let holes = schnapps_core::sketch2d::perforate_2d(&region_a, &hole, pitch, margin.max(0.0), stagger)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                self.scene.push_note(format!("{ctx}: {} holes", holes.len()));
+                let mut out = if flag("only", false)? { Vec::new() } else { region_a };
+                out.extend(holes);
+                Ok(region_2d_to_val(out))
+            }
             "union2d" | "cut2d" | "intersect2d" => {
                 let other_val = pos
                     .first()
@@ -8448,14 +8847,49 @@ impl<'a> Parser<'a> {
 
     /// A mesh, or a list of meshes taken as their boolean union, so
     /// `[cyl(...) for i in range(n)] | flat()` and `add([a, b])` work.
+    /// Before a union: when one operand is painted (`vcolor`), the unpainted ones stay white
+    /// instead of taking the paint next to them. After a vertex bake the seam shade is continued.
+    fn whiten_unpainted(&self, first: &mut PolyMesh, rest: &mut [PolyMesh]) {
+        use schnapps_core::spatial::{has_corner_colors, whiten_uncolored};
+        if self.scene.vertex_baked()
+            || !(has_corner_colors(first) || rest.iter().any(has_corner_colors))
+        {
+            return;
+        }
+        whiten_uncolored(first);
+        rest.iter_mut().for_each(whiten_uncolored);
+    }
+
+    /// `faces=` that picks nothing leaves the part as it was: say so, or it looks applied.
+    fn warn_if_no_faces(&mut self, mesh: &PolyMesh, faces: Option<&str>, ctx: &str) {
+        let Some(sel) = faces else { return };
+        // A macro that swaps a set of materials meets parts that hold only some of them.
+        if self.macro_depth > 0 && sel.starts_with("mat:") {
+            return;
+        }
+        if !FaceSelector::parse_simple(sel).is_ok_and(|s| s.select(mesh).is_empty()) {
+            return;
+        }
+        let mats: Vec<String> = mesh.materials.iter().map(|m| format!("\"mat:{}\"", m.name)).collect();
+        let hint = if sel.starts_with("mat:") && !mats.is_empty() {
+            format!("; this part has {}", mats.join(", "))
+        } else {
+            String::new()
+        };
+        self.scene.push_warning(format!(
+            "{ctx}: faces=\"{sel}\" matches no face, nothing was changed{hint}"
+        ));
+    }
+
     fn mesh_or_union(&mut self, v: Val, ctx: &str, line: usize) -> Result<Arc<PolyMesh>, String> {
         match v {
             Val::List(items) => {
                 let mut meshes = mesh_list(items, ctx)?;
-                let first = meshes.remove(0);
+                let mut first = meshes.remove(0);
                 if meshes.is_empty() {
                     return Ok(Arc::new(first));
                 }
+                self.whiten_unpainted(&mut first, &mut meshes);
                 let op_id = self.scene.next_op();
                 let mut out = schnapps_core::boolean::boolean_batch(
                     &first,
@@ -8621,8 +9055,16 @@ impl<'a> Parser<'a> {
                 self.apply_boolean_op_certified(mesh, known_certs, op_name, pos, kw, line)
                     .map(|(m, certs)| (m, Some(certs), (None, None)))
             } else {
+                let painted = (rebuilds_faces(op_name)
+                    && schnapps_core::spatial::has_corner_colors(&mesh))
+                .then(|| Arc::clone(&mesh));
                 self.apply_pipe_op_inner(Arc::unwrap_or_clone(mesh), op_name, pos, kw, line)
-                    .map(|m| (m, preserved.0, preserved.1))
+                    .map(|mut m| {
+                        if let Some(src) = &painted {
+                            schnapps_core::spatial::carry_corner_colors(src, &mut m);
+                        }
+                        (m, preserved.0, preserved.1)
+                    })
             }
         })
         .map_err(|err| attach_topic_usage_hint(op_name, err))?;
@@ -8693,7 +9135,12 @@ impl<'a> Parser<'a> {
         let mut key = OpKeyBuilder::default();
         key.text(op_name);
         // Repair reports by part name, and the face budget turns large results into errors.
-        key.debug(&(certs, checks, self.scene.max_faces_per_part));
+        key.debug(&(
+            certs,
+            checks,
+            self.scene.max_faces_per_part,
+            self.scene.vertex_baked(),
+        ));
         if op_name == "repair" {
             key.debug(&self.current_target);
         }
@@ -8810,6 +9257,14 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let mut mesh = mesh;
+        if kind == BoolOp::Union
+            && !self.scene.vertex_baked()
+            && (schnapps_core::spatial::has_corner_colors(&mesh)
+                || others.iter().any(schnapps_core::spatial::has_corner_colors))
+        {
+            self.whiten_unpainted(Arc::make_mut(&mut mesh), &mut others);
+        }
         // join() keeps overlapping shells; a boolean needs them as one solid.
         let (mesh, known_certs) = match schnapps_core::ops::fuse_glued(&mesh) {
             Some(fused) => (Arc::new(fused), None),
@@ -8839,6 +9294,77 @@ impl<'a> Parser<'a> {
         } else {
             vec![Vec3::ZERO]
         };
+        let before = (kind == BoolOp::Difference).then(|| {
+            self.warn_if_cuts_miss(&mesh, &others, &placements, line, &ctx);
+            mesh.signed_volume()
+        });
+        let warned = self.missed_cut_lines.contains(&line);
+        let res = self.run_boolean(mesh, known_certs, others, placements, kind, op_id, &ctx)?;
+        if !warned && before.is_some_and(|v| (v - res.0.signed_volume()).abs() <= 1e-9 * v.abs()) {
+            self.missed_cut_lines.push(line);
+            self.scene.push_warning(format!(
+                "{ctx}: the tool only passes beside the part, nothing was cut; check its at= and size"
+            ));
+        }
+        Ok(res)
+    }
+
+    /// A cutter whose box lies clear of the part is a misplaced one: say which way it misses.
+    fn warn_if_cuts_miss(
+        &mut self,
+        mesh: &PolyMesh,
+        tools: &[PolyMesh],
+        at: &[Vec3],
+        line: usize,
+        ctx: &str,
+    ) {
+        
+        if self.missed_cut_lines.contains(&line) {
+            return;
+        }
+        let part = mesh.aabb();
+        let boxes: Vec<_> = tools.iter().map(PolyMesh::aabb).collect();
+        let mut missed = Vec::new();
+        for &p in at {
+            for b in &boxes {
+                let (lo, hi) = (b.min + p, b.max + p);
+                let gaps = [
+                    ("x", part.min.x, part.max.x, lo.x, hi.x),
+                    ("y", part.min.y, part.max.y, lo.y, hi.y),
+                    ("z", part.min.z, part.max.z, lo.z, hi.z),
+                ];
+                if let Some(g) = gaps.into_iter().find(|g| g.3 >= g.2 || g.4 <= g.1) {
+                    missed.push(g);
+                }
+            }
+        }
+        let Some((axis, p0, p1, t0, t1)) = missed.first().copied() else {
+            return;
+        };
+        self.missed_cut_lines.push(line);
+        let total = at.len() * tools.len();
+        let how_many = if total > 1 {
+            format!("{} of {total} tools do", missed.len())
+        } else {
+            "the tool does".into()
+        };
+        let first = if missed.len() > 1 { "the first one spans" } else { "it spans" };
+        self.scene.push_warning(format!(
+            "{ctx}: {how_many} not reach the part and cut nothing: {first} {axis} {t0:.4}..{t1:.4}, the part {axis} {p0:.4}..{p1:.4}"
+        ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_boolean(
+        &mut self,
+        mesh: Arc<PolyMesh>,
+        known_certs: Option<(bool, bool)>,
+        mut others: Vec<PolyMesh>,
+        placements: Vec<Vec3>,
+        kind: BoolOp,
+        op_id: u32,
+        ctx: &str,
+    ) -> Result<(PolyMesh, (bool, bool)), String> {
         if placements.len() * others.len() > 1 {
             let tools: Vec<PolyMesh> = placements
                 .iter()
@@ -9337,8 +9863,35 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(0.0);
                 let about = about_point(&mesh, kw.get("about"), &ctx)?;
+                // to=: the shortest turn that puts the part's +Z (or from=) along a direction,
+                // after the angles: a bolt onto a sloped face takes that face's normal.
+                let dir = |k: &str| -> Result<Option<Vec3>, String> {
+                    let Some(v) = kw.get(k) else { return Ok(None) };
+                    let d = v.as_vec3(&ctx)?;
+                    if !d.is_finite() || d.len_sq() < 1e-18 {
+                        return Err(format!("{ctx}: {k}= takes a direction, e.g. {k}=(0,-1,1)"));
+                    }
+                    Ok(Some(d.normalized()))
+                };
+                let onto = match (dir("to")?, dir("from")?) {
+                    (Some(to), from) => {
+                        let from = from.unwrap_or(Vec3::Z);
+                        let axis = from.cross(to);
+                        let turn = axis.len().atan2(from.dot(to)).to_degrees();
+                        let side = if from.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+                        let axis = if axis.len_sq() > 1e-24 { axis } else { from.cross(side) };
+                        Some((axis.normalized(), turn))
+                    }
+                    (None, Some(_)) => {
+                        return Err(format!("{ctx}: from= needs to=, e.g. rot(from=(1,0,0), to=(0,-1,1))"))
+                    }
+                    (None, None) => None,
+                };
                 mesh.translate(-about);
                 mesh.rotate_deg(rx, ry, rz);
+                if let Some((axis, turn)) = onto.filter(|(_, turn)| *turn > 1e-9) {
+                    mesh.rotate_axis_deg(axis, turn);
+                }
                 mesh.translate(about);
                 Ok(mesh)
             }
@@ -9445,6 +9998,7 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_selector(&ctx))
                     .transpose()?;
                 let tag_filter = tag_filter.as_deref();
+                self.warn_if_no_faces(&mesh, tag_filter, &ctx);
                 if (pos.len() == 1 || (pos.is_empty() && kw.contains_key("name")))
                     && kw
                         .keys()
@@ -9464,11 +10018,8 @@ impl<'a> Parser<'a> {
                         return Ok(mesh);
                     }
                     // shortcut: a warning, not an error — name-only slots ("Steel", remap targets) are common.
-                    if self.warned_mats.insert(mname.clone()) {
-                        self.scene.push_warning(format!(
-                            "{ctx}: mat(\"{mname}\") with only a name reuses an earlier material, but none named \"{mname}\" is defined yet; \
-                             using the default grey. Define it once with its arguments, e.g. mat(\"{mname}\", color=(0.7,0.7,0.7), roughness=0.5)"
-                        ));
+                    if !self.warned_mats.iter().any(|(n, _)| *n == mname) {
+                        self.warned_mats.push((mname.clone(), ctx.clone()));
                     }
                 }
                 let embed = kw
@@ -9582,7 +10133,9 @@ impl<'a> Parser<'a> {
                     ..Default::default()
                 };
                 // Redefining a name keeps both on export; later name-only calls take this one.
-                self.defined_mats.insert(mat.name.clone(), mat.clone());
+                if !self.warned_mats.iter().any(|(n, _)| *n == mat.name) || pos.len() + kw.len() > 1 {
+                    self.defined_mats.insert(mat.name.clone(), mat.clone());
+                }
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)
             }
@@ -9625,6 +10178,7 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_selector(&ctx))
                     .transpose()?;
                 let tag_filter = tag_filter.as_deref();
+                self.warn_if_no_faces(&mesh, tag_filter, &ctx);
                 let name = if rgba[3] < 1.0 - 1e-4 {
                     format!(
                         "rgba_{:.2}_{:.2}_{:.2}_{:.2}",
@@ -9726,6 +10280,41 @@ impl<'a> Parser<'a> {
                     op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "along" => {
+                use schnapps_core::pattern::{copies_along, Spacing};
+                let (path, closed, _) = path_arg(&pos, &kw, &ctx)?;
+                let count = kw.get_any(&["n", "count"]).or(pos.get(1));
+                let spacing = match (count, kw.get("step")) {
+                    (Some(n), None) => Spacing::Count(whole_count(n.as_num(&ctx)?, &ctx)?),
+                    (None, Some(s)) => Spacing::Step(s.as_num(&ctx)?),
+                    _ => return Err(format!("{ctx}: give n= copies or step= between them")),
+                };
+                let up = kw.get("up").map(|v| parse_dir_vec(v, &ctx)).transpose()?;
+                let world_up = if self.scene.export_settings.y_up { Vec3::Y } else { Vec3::Z };
+                let twist = kw.get("twist").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
+                copies_along(
+                    &mesh, &path, closed, spacing, up, world_up, twist, self.scene.max_faces_per_part, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "groove" => {
+                use schnapps_core::pattern::{groove_cutter, GrooveShape};
+                let (path, closed, flat_dir) = path_arg(&pos, &kw, &ctx)?;
+                let num = |keys: &[&str]| {
+                    kw.get_any(keys).ok_or_else(|| format!("{ctx}: missing {}", keys[0]))?.as_num(&ctx)
+                };
+                let (w, d) = (num(&["w", "width"])?, num(&["d", "depth"])?);
+                let shape = match kw.get("shape").map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("v") {
+                    "v" => GrooveShape::V,
+                    "flat" => GrooveShape::Flat,
+                    "round" => GrooveShape::Round,
+                    other => return Err(format!("{ctx}: unknown shape '{other}' (use v, flat, round)")),
+                };
+                let dir = kw.get("dir").map(|v| parse_dir_vec(v, &ctx)).transpose()?.or(flat_dir);
+                let tool = groove_cutter(&mesh, &path, closed, w, d, shape, dir, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                self.apply_pipe_op(Arc::new(mesh), "cut", vec![Val::Mesh(Arc::new(tool))], KwArgs::default(), line)
             }
             "decimate" | "lod" => {
                 let ratio = kw
@@ -9840,7 +10429,7 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "nudge" => nudge_op(&mesh, &pos, &kw, &ctx, self.scene),
-            "join" => join_op(&mesh, &pos, &kw, &ctx),
+            "join" => join_op(&mesh, &pos, &kw, &ctx, self.scene.strict_manifold),
             "deform" => {
                 let mode = kw
                     .get("mode")
@@ -10143,6 +10732,8 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "uvbox" | "uvplanar" | "uvrect" => {
+                let sel = kw.get("faces").and_then(|v| v.as_selector(&ctx).ok());
+                self.warn_if_no_faces(&mesh, sel.as_deref(), &ctx);
                 let faces = kw
                     .get("faces")
                     .map(|v| {
@@ -10269,6 +10860,10 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "vcolor" | "bake_color" => {
+                let sel = kw
+                    .get_any(&["faces", "tag"])
+                    .and_then(|v| v.as_selector(&ctx).ok());
+                self.warn_if_no_faces(&mesh, sel.as_deref(), &ctx);
                 if let Some(fn_val) = kw.get("fn") {
                     let lam = self.resolve_callable(fn_val, &ctx)?;
                     let sel = kw
@@ -10481,8 +11076,14 @@ impl<'a> Parser<'a> {
                     "smooth_cut" | "scut" => schnapps_core::sdf_blend::SmoothBoolOp::Difference,
                     _ => schnapps_core::sdf_blend::SmoothBoolOp::Intersection,
                 };
-                schnapps_core::sdf_blend::smooth_boolean(&mesh, &other, op, r, voxel_size, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                let mut out = schnapps_core::sdf_blend::smooth_boolean(
+                    &mesh, &other, op, r, voxel_size, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?;
+                self.whiten_unpainted(&mut mesh, std::slice::from_mut(&mut other));
+                mesh.append_mesh(&other);
+                schnapps_core::spatial::carry_corner_colors(&mesh, &mut out);
+                Ok(out)
             }
             "repair" => {
                 let weld_tol = kw
@@ -10650,6 +11251,24 @@ impl<'a> Parser<'a> {
                 self.pending_parent = Some(parent.to_string());
                 Ok(mesh)
             }
+            "flex" => {
+                let end = |i: usize, key: &str| -> Result<String, String> {
+                    let name = pos.get(i).or_else(|| kw.get(key)).ok_or(format!(
+                        "{ctx}: needs the two parts that hold the ends (e.g. | flex(\"Body\", \"Lever\"))"
+                    ))?;
+                    Ok(name.as_str(&ctx)?.to_string())
+                };
+                let axis = kw
+                    .get("axis")
+                    .map(|v| parse_dir_vec(v, &ctx))
+                    .transpose()?
+                    .map(|d| d.normalized());
+                self.pending_flex = Some(schnapps_core::Flex {
+                    ends: [end(0, "start")?, end(1, "end")?],
+                    axis,
+                });
+                Ok(mesh)
+            }
             "turn" | "slide" | "follow" | "aim" | "show" | "hide" | "mark" => Err(format!(
                 "{ctx}: belongs to a clip, not to a part: anim(\"open\") | {op_name}(...)"
             )),
@@ -10669,8 +11288,10 @@ fn parse_opt_scales(val: Option<&Val>, ctx: &str) -> Result<Option<Vec<f64>>, St
     let Some(v) = val else {
         return Ok(None);
     };
-    let Val::List(items) = v else {
-        return Err(format!("{ctx}: scales must be a list of numbers"));
+    let items = match v {
+        Val::List(items) => items,
+        Val::Num3(v) => return Ok(Some(v.to_vec())),
+        _ => return Err(format!("{ctx}: scales must be a list of numbers")),
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -10695,6 +11316,31 @@ fn parse_sweep_cap(
             "{ctx}: unknown cap style '{s}' (expected \"flat\", \"round\", or \"round_tip\")"
         )),
     }
+}
+
+/// The `path` of `along` and `groove`: 3D points, or a 2D profile, which is closed and lies in
+/// `plane` ("xy", "xz", "yz"). Also whether it is closed, and the way into a part from the plane.
+fn path_arg(pos: &[Val], kw: &KwArgs, ctx: &str) -> Result<(Vec<Vec3>, bool, Option<Vec3>), String> {
+    let v = kw.get("path").or(pos.first()).ok_or_else(|| {
+        format!("{ctx}: missing path, a list of 3D points or a 2D profile such as circle2d(...)")
+    })?;
+    let closed = kw.get("closed").map(|v| v.as_bool(ctx)).transpose()?;
+    let flat = matches!(v, Val::List(items) if matches!(items.first(), Some(Val::List(p)) if p.len() == 2));
+    if !flat {
+        if kw.contains_key("plane") {
+            return Err(format!("{ctx}: plane= is for a 2D profile, this path has 3D points"));
+        }
+        return Ok((v.as_vec3_list(ctx)?, closed.unwrap_or(false), None));
+    }
+    let plane = kw.get("plane").map(|v| v.as_str(ctx)).transpose()?.unwrap_or("xy");
+    let (u, w, n) = match plane {
+        "xy" => (Vec3::X, Vec3::Y, Vec3::Z),
+        "xz" => (Vec3::X, Vec3::Z, Vec3::Y),
+        "yz" => (Vec3::Y, Vec3::Z, Vec3::X),
+        other => return Err(format!("{ctx}: unknown plane '{other}' (use xy, xz, yz)")),
+    };
+    let pts = v.as_vec2_list(ctx)?.iter().map(|p| u * p.0 + w * p.1).collect();
+    Ok((pts, closed.unwrap_or(true), Some(-n)))
 }
 
 fn parse_dir_vec(v: &Val, ctx: &str) -> Result<Vec3, String> {
@@ -10953,6 +11599,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         current_dir: initial_dir,
         include_stack: Vec::new(),
         scene,
+        axes: None,
         vars,
         locals: Vec::with_capacity(8),
         macros: Vec::new(),
@@ -10960,12 +11607,14 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         current_target: None,
         pending_group: None,
         pending_parent: None,
+        pending_flex: None,
         bool_read_depth: 0,
         consumed_reads: Vec::new(),
         refined_reads: Vec::new(),
         invariant_err: None,
         defined_mats: HashMap::new(),
         warned_mats: Default::default(),
+        missed_cut_lines: Vec::new(),
         baked_parts: Vec::new(),
         last_fresh_certs: None,
         pos_pool: Vec::with_capacity(4),
@@ -11206,7 +11855,8 @@ fn eval_blob(
             6 => Ok(BlobPrim::Ellipsoid { c: v3(&t), r: v3(&t[3..]) }),
             7 => Ok(BlobPrim::Capsule { a: v3(&t), b: v3(&t[3..]), ra: t[6], rb: t[6] }),
             8 => Ok(BlobPrim::Capsule { a: v3(&t), b: v3(&t[4..]), ra: t[3], rb: t[7] }),
-            n => Err(format!("{ctx}: blob item with {n} numbers; use (x,y,z,r) sphere, (x,y,z,rx,ry,rz) ellipsoid, (x0,y0,z0,x1,y1,z1,r) capsule or (x0,y0,z0,r0,x1,y1,z1,r1) thorn")),
+            9 => Ok(BlobPrim::TurnedEllipsoid { c: v3(&t), r: v3(&t[3..]), rot: v3(&t[6..]) }),
+            n => Err(format!("{ctx}: blob item with {n} numbers; use (x,y,z,r) sphere, (x,y,z,rx,ry,rz) ellipsoid, (x,y,z,rx,ry,rz,ax,ay,az) ellipsoid turned by degrees about x, y, z, (x0,y0,z0,x1,y1,z1,r) capsule or (x0,y0,z0,r0,x1,y1,z1,r1) thorn")),
         })
         .collect::<Result<Vec<_>, _>>()?;
     let opt = |k: &str| kw.get(k).map(|v| v.as_num(&ctx)).transpose();
@@ -11410,25 +12060,39 @@ fn join_op(
     pos: &[Val],
     kw: &KwArgs,
     ctx: &str,
+    strict: bool,
 ) -> Result<PolyMesh, String> {
-    let ctx = ctx.to_string();
-    let operand = pos
-        .first()
-        .or_else(|| kw.get("other"))
-        .ok_or(format!("{ctx}: missing part(s) to join"))?;
+    let operand = pos.first().or_else(|| kw.get("other")).ok_or_else(|| {
+        format!("{ctx}: missing part(s) to join; write part | join([b, c]) or join(a, [b, c])")
+    })?;
     let others = match operand {
-        Val::List(items) => mesh_list(items.clone(), &ctx)?,
-        v => vec![v.as_mesh(&ctx)?],
+        // A comprehension that made nothing adds nothing.
+        Val::List(items) if items.is_empty() => return Ok(mesh.clone()),
+        Val::List(items) => mesh_list(items.clone(), ctx)?,
+        v => vec![v.as_mesh(ctx)?],
     };
     let weld = kw
         .get("weld")
-        .map(|v| v.as_num(&ctx))
+        .map(|v| v.as_num(ctx))
         .transpose()?
         .unwrap_or(0.0);
     if !weld.is_finite() || weld < 0.0 {
         return Err(format!("{ctx}: weld must be >= 0"));
     }
-    Ok(schnapps_core::ops::join_meshes(mesh, &others, weld))
+    let out = schnapps_core::ops::join_meshes(mesh, &others, weld);
+    if strict && weld > 0.0 {
+        let solid = |m: &PolyMesh| schnapps_core::MeshInvariants::compute(m).is_valid_solid();
+        if !solid(&out) && solid(mesh) && others.iter().all(solid) {
+            let at = schnapps_core::boolean::diagnose_bad_edges(&out).unwrap_or_default();
+            let at = at.split(']').next().unwrap_or_default();
+            return Err(format!(
+                "{ctx}: weld={weld} merges vertices of parts whose touching faces do not match one to one, \
+                 and leaves an open or non-manifold mesh {at}]. Drop weld= (the parts are then fused where they touch), \
+                 or sink one part into the other by a small overlap and use | add(...)"
+            ));
+        }
+    }
+    Ok(out)
 }
 #[cfg(test)]
 mod p30_tests {

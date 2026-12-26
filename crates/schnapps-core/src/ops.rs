@@ -729,8 +729,11 @@ fn inset_single_face(
         }
     }
     if amount >= max_amount * (1.0 - 1e-9) {
+        let at = mesh.face_centroid(fi);
         return Err(format!(
-            "inset: amount {amount} does not fit face {fi} (a uniform border on it must be narrower than {max_amount:.6})"
+            "inset: amount {amount} does not fit face {fi} at ({:.3}, {:.3}, {:.3}) (a uniform border on it must be narrower than {max_amount:.6}). \
+             If that is a bevel strip the selector took along with the flat face, select by direction instead: facing((0,0,1), 5)",
+            at.x, at.y, at.z
         ));
     }
 
@@ -1291,7 +1294,11 @@ pub fn bevel_edges_weighted(
         }
         let edges = sel.select(mesh);
         if edges.is_empty() {
-            return Err(format!("bevel: edge selector #{} matched 0 edges", i + 1));
+            return Err(format!(
+                "bevel: edge selector #{} matched 0 edges{}",
+                i + 1,
+                matching_edges_hint(mesh)
+            ));
         }
         for (u, v) in edges {
             edge_w.insert(edge_key(u, v), *w);
@@ -1320,7 +1327,8 @@ pub fn bevel_edges_weighted(
         );
     }
     if let Some(w_used) = clamped_w {
-        warnings.push(format!("bevel: width clamped to {w_used:.4} at the tightest corner (other corners keep their width) to fit edge geometry"));
+        let at = clamp_place(w_used).replace(" at the corner", "");
+        warnings.push(format!("bevel: width clamped to {w_used:.4} at the tightest corner{at} (other corners keep their width) to fit edge geometry"));
     }
     let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
     guard_bevel(mesh, out, warning, max_w)
@@ -1330,6 +1338,24 @@ thread_local! {
     // Set when a bevel strip end was tapered on a near-collinear flank (not reported as a clamp),
     // so `guard_bevel` still runs its fold check. Shortcut: side channel instead of a return field.
     static BEVEL_TAPERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // The corner that allowed the least width, for the "clamped" warning; the same side channel.
+    static BEVEL_TIGHTEST: std::cell::Cell<Option<(f64, Vec3)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Lowers `least` to `w` and remembers the corner it came from.
+fn record_clamp(least: &mut Option<f64>, w: f64, at: Vec3) {
+    if least.is_none_or(|cur| w < cur) {
+        *least = Some(w);
+        BEVEL_TIGHTEST.with(|t| t.set(Some((w, at))));
+    }
+}
+
+/// " at the corner (x, y, z)" when the clamp to `w` came from one.
+fn clamp_place(w: f64) -> String {
+    match BEVEL_TIGHTEST.with(|t| t.take()) {
+        Some((least, p)) if least == w => format!(" at the corner ({:.4}, {:.4}, {:.4})", p.x, p.y, p.z),
+        _ => String::new(),
+    }
 }
 
 /// Rejects a bevel that opens a closed solid or folds a clean one through itself.
@@ -1450,7 +1476,10 @@ fn bevel_edges_unchecked(
     let segments = clamped_segs;
     let edges = sel.select(mesh);
     if edges.is_empty() {
-        return Err("bevel: edge selector matched 0 edges".into());
+        return Err(format!(
+            "bevel: edge selector matched 0 edges{}",
+            matching_edges_hint(mesh)
+        ));
     }
 
     let join_warnings = |ws: Vec<String>| -> Option<String> {
@@ -1468,7 +1497,7 @@ fn bevel_edges_unchecked(
         {
             if let Some(w_used) = clamped_w {
                 warnings.push(format!(
-                    "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
+                    "bevel: width={width} clamped to {w_used:.4}{} to fit edge geometry", clamp_place(w_used)
                 ));
             }
             return Ok((filleted, join_warnings(warnings)));
@@ -1487,7 +1516,8 @@ fn bevel_edges_unchecked(
         {
             if let Some(w_used) = clamped_w {
                 warnings.push(format!(
-                    "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
+                    "bevel: width={width} clamped to {w_used:.4} to fit edge geometry (the whole rim: {})",
+                    if w_used >= 0.4 * mesh.aabb().size().z { "the part is too low" } else { "its outline is too narrow" }
                 ));
             }
             if skipped_holes > 0 {
@@ -1552,10 +1582,39 @@ fn bevel_edges_unchecked(
     }
     if let Some(w_used) = clamped_w {
         warnings.push(format!(
-            "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
+            "bevel: width={width} clamped to {w_used:.4}{} to fit edge geometry", clamp_place(w_used)
         ));
     }
     Ok((out, join_warnings(warnings)))
+}
+
+/// What would match instead, for a bevel whose selector found no edge.
+fn matching_edges_hint(mesh: &PolyMesh) -> String {
+    let known = [
+        ("vertical", EdgeSelector::Vertical),
+        ("horizontal", EdgeSelector::Horizontal),
+        ("sharp(30)", EdgeSelector::Sharp { min_deg: 30.0 }),
+        ("seam", EdgeSelector::Seam),
+    ];
+    let mut found: Vec<String> = known
+        .iter()
+        .map(|(name, sel)| (name, sel.select(mesh).len()))
+        .filter(|&(_, n)| n > 0)
+        .map(|(name, n)| format!("{name} ({n})"))
+        .collect();
+    let tags: std::collections::BTreeSet<&str> = mesh
+        .faces
+        .iter()
+        .flat_map(|f| f.tags.iter().map(|t| &**t))
+        .collect();
+    if !tags.is_empty() {
+        let shown: Vec<&str> = tags.iter().copied().take(12).collect();
+        found.push(format!("edges of the faces tagged {}", shown.join(", ")));
+    }
+    if found.is_empty() {
+        return String::new();
+    }
+    format!("; here these match: {}", found.join(", "))
 }
 
 /// Glue meshes into one without a boolean: concatenate geometry (materials, UVs, COLOR_0 kept).
@@ -2284,7 +2343,7 @@ fn try_bevel_vertical_prism(
         // half, the two arcs meet and the edge disappears (a stadium end).
         let d = radius.min(l1 * 0.5).min(l2 * 0.5);
         if d < radius - 1e-9 {
-            min_clamped_d = Some(min_clamped_d.map_or(d, |m| m.min(d)));
+            record_clamp(&mut min_clamped_d, d, Vec3::new(curr.0, curr.1, z1));
         }
         let p_start = (curr.0 + u1.0 * d, curr.1 + u1.1 * d);
         let p_end = (curr.0 + u2.0 * d, curr.1 + u2.1 * d);
@@ -3638,11 +3697,11 @@ fn bevel_general_polyhedron(
             }
             if t_left >= frac_left * l_left - 1e-12 && t_left * sin_left < width - 1e-9 {
                 let eff = t_left * sin_left;
-                min_clamped_w = Some(min_clamped_w.map_or(eff, |cur| cur.min(eff)));
+                record_clamp(&mut min_clamped_w, eff, p);
             }
             if t_right >= frac_right * l_right - 1e-12 && t_right * sin_right < width - 1e-9 {
                 let eff = t_right * sin_right;
-                min_clamped_w = Some(min_clamped_w.map_or(eff, |cur| cur.min(eff)));
+                record_clamp(&mut min_clamped_w, eff, p);
             }
             let vl = add_out_vert(vi, p, u_left * t_left, face_normals[rec_left.0]);
             let vr = add_out_vert(vi, p, u_right * t_right, face_normals[rec_right.0]);
@@ -3797,7 +3856,7 @@ fn bevel_general_polyhedron(
                 }
             }
             if max_w < width - 1e-9 {
-                min_clamped_w = Some(min_clamped_w.map_or(max_w, |cur| cur.min(max_w)));
+                record_clamp(&mut min_clamped_w, max_w, p);
             }
 
             let nvi = add_out_vert(vi, p, dir_scale * max_w, sec_nrm);
@@ -3908,7 +3967,7 @@ fn bevel_general_polyhedron(
             let k = vscale[out_src[vi]];
             if k < 1.0 - 1e-6 && out_disp[vi].len_sq() > 1e-24 {
                 let clamped = width * k;
-                min_clamped_w = Some(min_clamped_w.map_or(clamped, |cur| cur.min(clamped)));
+                record_clamp(&mut min_clamped_w, clamped, out_orig_pos[vi]);
             }
             out.verts[vi] = out_orig_pos[vi] + out_disp[vi] * k;
         }

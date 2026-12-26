@@ -286,6 +286,13 @@ pub struct Material {
     /// glTF `occlusionTexture` (R = AO), sampled with the faces' `uv2` (`TEXCOORD_1`); set by `bake_ao_tex`.
     #[serde(skip)]
     pub occlusion_tex: Option<Texture>,
+    /// `occlusion_tex` is sampled with `uvs` instead, as in a loaded model with one UV set.
+    #[serde(skip)]
+    pub occlusion_on_uv: bool,
+    /// glTF `metallicRoughnessTexture` (G = roughness, B = metallic), sampled with the faces' `uvs`;
+    /// comes with a loaded model.
+    #[serde(skip)]
+    pub orm_tex: Option<Texture>,
     /// Edge-wear mask in the same `uv2` layout (`bake_ao_tex`); not referenced by glTF, written next
     /// to an exported scene GLB as `<stem>_wear.png`.
     #[serde(skip)]
@@ -311,6 +318,8 @@ impl Default for Material {
             base_color_tex: None,
             emissive_tex: None,
             occlusion_tex: None,
+            occlusion_on_uv: false,
+            orm_tex: None,
             wear_tex: None,
             normal_tex: None,
         }
@@ -1183,6 +1192,7 @@ impl PolyMesh {
                     &m.base_color_tex,
                     &m.emissive_tex,
                     &m.occlusion_tex,
+                    &m.orm_tex,
                     &m.wear_tex,
                     &m.normal_tex,
                 ]
@@ -3291,19 +3301,30 @@ impl PolyMesh {
     }
 
     pub fn rotate_deg(&mut self, rx: f64, ry: f64, rz: f64) {
+        self.rotate_mat3(&Vec3::euler_xyz_deg_matrix(rx, ry, rz));
+    }
+
+    /// Turn `deg` degrees counter-clockwise about the unit vector `axis` through the origin.
+    pub fn rotate_axis_deg(&mut self, axis: Vec3, deg: f64) {
+        let (s, c) = deg.to_radians().sin_cos();
+        let turn = |v: Vec3| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c));
+        let (x, y, z) = (turn(Vec3::X), turn(Vec3::Y), turn(Vec3::Z));
+        self.rotate_mat3(&[[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]]);
+    }
+
+    pub(crate) fn rotate_mat3(&mut self, m: &[[f64; 3]; 3]) {
         let had_mf = self.manifold_certified();
-        let m = Vec3::euler_xyz_deg_matrix(rx, ry, rz);
         for v in &mut self.verts {
-            *v = v.mul_mat3(&m);
+            *v = v.mul_mat3(m);
         }
         for s in &mut self.surfaces {
-            *s = s.rotated_mat3(&m);
+            *s = s.rotated_mat3(m);
         }
         if let Some(ref mut meta) = self.render_meta {
             if let Some(TangentMode::Radial { origin, axis }) = meta.tangent_mode {
-                let rot_ax = axis.mul_mat3(&m);
+                let rot_ax = axis.mul_mat3(m);
                 meta.tangent_mode = Some(TangentMode::Radial {
-                    origin: origin.mul_mat3(&m),
+                    origin: origin.mul_mat3(m),
                     axis: if rot_ax.len_sq() > 1e-18 {
                         rot_ax.normalized()
                     } else {
@@ -3312,7 +3333,7 @@ impl PolyMesh {
                 });
             }
             for a in &mut meta.decal_anchors {
-                *a = a.rotated_mat3(&m);
+                *a = a.rotated_mat3(m);
             }
         }
         if had_mf && self.verts.iter().all(|v| v.is_finite()) {

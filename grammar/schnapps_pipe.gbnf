@@ -2,21 +2,21 @@
 # Constrains Schnapps-Pipe syntax. The evaluator checks names, arguments and geometry.
 
 root       ::= ws-nl (stmt (nl stmt)*)? ws-nl ("#" [^\n]*)?
-stmt       ::= def-stmt | ident ws "=" ws expr | expr
-def-stmt   ::= "def" [ \t]+ ident ws "(" ws-nl param-list? ws-nl ")" ws "=" ws expr
+stmt       ::= def-stmt | ident ws "=" ws-nl expr | expr
+def-stmt   ::= "def" [ \t]+ ident ws "(" ws-nl param-list? ws-nl ")" ws "=" ws-nl expr
 param-list ::= param (ws-nl "," ws-nl param)* (ws-nl ",")?
 param      ::= ident (ws "=" ws expr)?
 expr       ::= pipe-expr ([ \t\r\n]+ "if" [ \t\r\n]+ or-expr [ \t\r\n]+ "else" [ \t\r\n]+ expr)?
-pipe-expr  ::= or-expr (ws-nl "|" ws pipe-call)*
+pipe-expr  ::= or-expr (ws-nl "|" ws-nl pipe-call)*
 pipe-call  ::= pipe-op "(" ws-nl arg-list? ws-nl ")"
 
 or-expr    ::= and-expr ([ \t\r\n]+ "or" [ \t\r\n]+ and-expr)*
 and-expr   ::= not-expr ([ \t\r\n]+ "and" [ \t\r\n]+ not-expr)*
 not-expr   ::= "not" ([ \t\r\n]+ not-expr | "(" ws-nl expr ws-nl ")") | cmp-expr
 cmp-expr   ::= add-expr (ws ("<=" | ">=" | "==" | "!=" | "<" | ">") ws add-expr)*
-add-expr   ::= mul-expr (ws-nl ("+" | "-") ws mul-expr)*
-mul-expr   ::= unary-expr (ws ("*" | "//" | "/" | "%") ws unary-expr)*
-unary-expr   ::= ("+" | "-") ws unary-expr | postfix-expr
+add-expr   ::= mul-expr (ws-nl ("+" | "-") ws-nl mul-expr)*
+mul-expr   ::= unary-expr (ws ("*" | "//" | "/" | "%") ws-nl unary-expr)*
+unary-expr   ::= ("+" | "-") ws unary-expr | postfix-expr (ws "**" ws-nl unary-expr)?
 postfix-expr ::= atom (ws "[" ws-nl subscript ws-nl "]")*
 subscript  ::= expr | expr? ws ":" ws expr? (ws ":" ws expr?)?
 
@@ -42,10 +42,11 @@ pipe-op    ::= "add" | "union" | "cut" | "sub" | "diff" | "intersect"
              | "bevel" | "shell" | "extrude" | "inset" | "subsurf" | "subdiv"
              | "move" | "translate" | "rot" | "rotate" | "scale"
              | "align_z0" | "align" | "on" | "place_on" | "mirror"
-             | "pattern_linear" | "pattern_radial" | "array" | "radial"
+             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "along" | "groove"
              | "mat" | "material" | "color"
              | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-             | "unwrap" | "uv" | "uvbox" | "uvplanar" | "uvrect" | "tangents" | "decal_anchor" | "anchor" | "vcolor" | "bake_color" | "noise" | "remesh" | "bisect" | "imprint" | "pivot" | "group" | "parent" | "nudge" | "join"
+             | "fillet2d" | "chamfer2d" | "offset2d" | "perforate2d" | "union2d" | "cut2d" | "intersect2d" | "extrude2d"
+             | "unwrap" | "uv" | "uvbox" | "uvplanar" | "uvrect" | "tangents" | "decal_anchor" | "anchor" | "vcolor" | "bake_color" | "noise" | "remesh" | "bisect" | "imprint" | "pivot" | "group" | "parent" | "flex" | "nudge" | "join"
              | "turn" | "slide" | "follow" | "aim" | "show" | "hide" | "mark"
 
 ident      ::= [a-zA-Z_] [a-zA-Z0-9_]*

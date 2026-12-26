@@ -101,6 +101,32 @@ anim("open") | turn("Lid", "-x", [(0, 0), (1, 90)], ease="in_out")
 }
 
 #[test]
+fn a_cable_is_tied_with_one_word() {
+    let (mut s, text) = run(r#"
+Cable = tube([(0.2, 0, 0.05), (0.28, 0, 0.06), (0.30, -0.05, 0.15), (0.2, -0.1, 0.21)], r=0.004, smooth=6) | flex("Body", "Lid")
+rename("Lid", "Door")
+anim("open") | turn("Door", "-x", [(0, 0), (0.5, 90, "overshoot"), (0.9, 90, "shake")])
+"#).unwrap();
+    assert_eq!(s.flexible_parts(), ["Cable"]);
+    assert!(!text.contains("WARN"), "{text}");
+    let top = |s: &Scene| s.get_part("Cable").unwrap().aabb().max;
+    assert!(top(&s.posed("open", 0.9).unwrap()).z > top(&s).z + 0.1);
+    let report = schnapps_core::check::check(&s, None, &Default::default()).unwrap().text;
+    assert!(report.contains("flexible, not checked for collisions: Cable"), "{report}");
+    // Copies share the mesh of the part, and stay straight.
+    eval_script(&mut s, Dialect::Pipe, "Spare = inst(Cable, at=[(1, 0, 0), (2, 0, 0)])").unwrap();
+    let glb = s.export_scene_glb_bytes(true).unwrap();
+    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+    for n in json["nodes"].as_array().unwrap().iter().filter(|n| n["mesh"].is_u64()) {
+        let joints = &json["meshes"][n["mesh"].as_u64().unwrap() as usize]["primitives"][0]["attributes"]["JOINTS_0"];
+        assert_eq!((n["skin"].is_u64(), joints.is_u64()), (n["name"] == "Cable", n["name"] == "Cable"), "{n}");
+    }
+    eval_script(&mut s, Dialect::Pipe, "del(\"Cable\")").unwrap();
+    assert!(s.flexible_parts().is_empty());
+}
+
+#[test]
 fn check_sees_fast_thin_and_modelled_in_collisions() {
     let wall = "Wall = box(0.2, 0.2, 0.002, at=(0, 0, 0.1))\n";
     let pin = "Pin = box(0.02, 0.02, 0.002) | pivot(\"center\")\n";
@@ -186,9 +212,9 @@ anim("a") | turn("door", x, [(0,0),(1,9)])"#, "'door' has no hinge to turn about
         (r#"anim("a") | turn("Lid", (0,0,0), [(0,0),(1,9)])"#, "must not be zero"),
         (r#"anim("a") | turn("Lid", x, [0, 1])"#, "keys must be [(seconds, degrees), ...], or (seconds, degrees, \"in\") with an ease of its own"),
         (r#"anim("a") | slide("Lid", x, [(0,0),(1,9,"in",2)])"#, "keys must be [(seconds, distance), ...]"),
-        (r#"anim("a") | slide("Lid", x, [(0,0),(1,9,"fast")])"#, "unknown ease 'fast' (linear, in, out, in_out)"),
+        (r#"anim("a") | slide("Lid", x, [(0,0),(1,9,"fast")])"#, "unknown ease 'fast' (linear, in, out, in_out, overshoot, settle, shake)"),
         (r#"anim("a") | slide("Lid", x, [(0,0,"in"),(1,9)])"#, "nothing ends at the first key"),
-        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], ease="bounce")"#, "unknown ease 'bounce' (linear, in, out, in_out)"),
+        (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], ease="bounce")"#, "unknown ease 'bounce' (linear, in, out, in_out, overshoot, settle, shake)"),
         (r#"anim("a") | turn("Lid", x, [(0,0),(1,9)], easing="in")"#, "unknown keyword argument 'easing' (valid: part, axis, keys, ease)"),
         (r#"anim("a", length=0.5) | slide("Lid", x, [(0,0),(1,9)])"#, "after the end of the clip (0.5 s)"),
         (r#"anim("a") | move(1,0,0)"#, "a clip takes turn(), slide(), follow(), aim(), show(), hide() or mark(), not move()"),
@@ -211,6 +237,10 @@ anim("a") | aim("Lid", at="Latch") | turn("Lid", x, [(0,0),(1,9)])"#, "'Lid' tak
         (r#"anim("a") | aim("Lid", at="Latch")"#, "nothing moves"),
         (r#"anim("a-loop", loop=false) | slide("Lid", x, [(0,0),(1,9)])"#, "rename 'a-loop' or drop loop=false"),
         (r#"Lid = Lid | turn("Lid", x, [(0,0),(1,9)])"#, "belongs to a clip, not to a part"),
+        (r#"Wire = tube([(0,0,0),(1,0,0)], r=0.01) | flex("Body")"#, "needs the two parts that hold the ends"),
+        (r#"Wire = tube([(0,0,0),(1,0,0)], r=0.01) | flex("Body", "Lit")"#, "unknown part or group 'Lit'"),
+        (r#"Wire = tube([(0,0,0),(1,0,0)], r=0.01) | flex("Body", "Lid")
+anim("a") | slide("Wire", x, [(0,0),(1,9)])"#, "'Wire' is flexible: it follows the parts"),
         (r#"anim(length=1) | mark("m", 0)"#, "missing clip name"),
     ] {
         let err = run(script).map(|_| ()).unwrap_err();
@@ -229,6 +259,7 @@ anim("b") | slide("Nope", y, [(0,0),(2,9)])"#).unwrap_err();
 #[test]
 fn spec_lists_the_statements() {
     let topic = spec_topic("anim").unwrap();
+    assert!(op_usage_hint("flex").is_some() && topic.contains("flex(") && schnapps_lang::SPEC_PIPE.contains("flex("));
     for op in ["anim", "turn", "slide", "follow", "aim", "show", "hide", "mark"] {
         assert!(op_usage_hint(op).is_some() && topic.contains(&format!("{op}(")) && schnapps_lang::SPEC_PIPE.contains(&format!("{op}(")), "{op}");
     }

@@ -133,6 +133,8 @@ pub struct RenderOptions {
     pub highlight: Vec<String>,
     pub textures: bool,
     pub outline: bool,
+    /// Flat backdrop colour (sRGB 0..1); `None` = the light vertical gradient.
+    pub bg: Option<[f32; 3]>,
     pub ao: bool,
     pub wireframe: bool,
     pub labels: bool,
@@ -146,8 +148,11 @@ pub struct RenderOptions {
     /// Orthographic with `target`: exact scale in pixels per model unit (no fitting, no zoom),
     /// so the image matches an external projection pixel for pixel (`look`'s IoU mask).
     pub px_per_unit: Option<f64>,
-    /// Perspective with `target`: exact eye distance in model units (no fitting, no zoom).
+    /// Perspective with `target`: exact eye distance in model units (no fitting, no zoom). The
+    /// focal length then follows `px_per_unit` (the scale at the target), when that is set.
     pub distance: Option<f64>,
+    /// Pixel of the look-at point; `None` = the middle of the image.
+    pub center_px: Option<[f64; 2]>,
     /// Parts left out of the image (the inverse of `focus`/`isolate`); `*` stands for any text.
     pub hide: Vec<String>,
     /// Draw collider-only nodes; otherwise only one named by `focus`, `highlight` or `isolate` is.
@@ -178,6 +183,7 @@ impl Default for RenderOptions {
             highlight: Vec::new(),
             textures: true,
             outline: true,
+            bg: None,
             ao: true,
             wireframe: false,
             labels: false,
@@ -189,6 +195,7 @@ impl Default for RenderOptions {
             meters_per_unit: 1.0,
             px_per_unit: None,
             distance: None,
+            center_px: None,
             hide: Vec::new(),
             colliders: false,
             cols: None,
@@ -243,6 +250,20 @@ fn parse_num(key: &str, v: &str) -> Result<f64, String> {
     v.trim().parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("{key}: expected a number, got '{v}'"))
 }
 
+fn parse_bg(v: &str) -> Result<Option<[f32; 3]>, String> {
+    let v = v.trim().to_ascii_lowercase();
+    let hex = match v.as_str() {
+        "default" => return Ok(None),
+        "white" => "ffffff",
+        "black" => "000000",
+        "grey" | "gray" => "808080",
+        h => h.trim_start_matches('#'),
+    };
+    let rgb = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6);
+    let rgb = rgb.ok_or_else(|| format!("bg: expected white, grey, black, RRGGBB or default, got '{v}'"))?;
+    Ok(Some([16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0)))
+}
+
 fn parse_list(v: &str) -> Vec<String> {
     v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
@@ -263,7 +284,7 @@ impl RenderOptions {
     /// Set one option by name from text: the shared vocabulary of CLI flags (`--key value`)
     /// and MCP arguments. Keys: `size`, `width`, `height`, `view`, `az`, `el`, `ortho`,
     /// `persp`, `zoom`, `target` ("x,y,z"), `focus`/`highlight`/`hide` ("A,B"), `colliders`, `cols`, `textures`, `outline`,
-    /// `ao`, `wire`/`wireframe`, `labels`, `grid`, `scale_bar`, `refs`, `info`, `title`.
+    /// `ao`, `bg` (white, grey, black, RRGGBB), `wire`/`wireframe`, `labels`, `grid`, `scale_bar`, `refs`, `info`, `title`.
     /// Boolean keys accept an empty value as true.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let key = key.trim_start_matches('-').replace('-', "_");
@@ -318,6 +339,7 @@ impl RenderOptions {
             "textures" | "tex" => self.textures = parse_bool(&key, value)?,
             "no_tex" | "no_textures" => self.textures = !parse_bool(&key, value)?,
             "outline" | "edges" => self.outline = parse_bool(&key, value)?,
+            "bg" | "background" => self.bg = parse_bg(value)?,
             "no_outline" => self.outline = !parse_bool(&key, value)?,
             "ao" => self.ao = parse_bool(&key, value)?,
             "wire" | "wireframe" => self.wireframe = parse_bool(&key, value)?,
@@ -392,6 +414,8 @@ pub fn view_basis(az_deg: f64, el_deg: f64) -> (Vec3, Vec3, Vec3) {
 struct Cam {
     w: usize,
     h: usize,
+    /// Pixel of the look-at point.
+    mid: [f64; 2],
     right: Vec3,
     up: Vec3,
     back: Vec3,
@@ -408,7 +432,7 @@ impl Cam {
     /// Screen x, y (pixels) and view depth (model units; larger = farther), or `None` behind
     /// the near plane.
     fn project(&self, p: Vec3) -> Option<[f64; 3]> {
-        let (cx, cy) = (self.w as f64 * 0.5, self.h as f64 * 0.5);
+        let [cx, cy] = self.mid;
         if self.ortho {
             let d = p - self.c;
             Some([cx + d.dot(self.right) * self.k, cy - d.dot(self.up) * self.k, -d.dot(self.back)])
@@ -429,7 +453,7 @@ impl Cam {
 
     /// Ray origin and direction through pixel centre `(x, y)`.
     fn ray(&self, x: f64, y: f64) -> (Vec3, Vec3) {
-        let (sx, sy) = (x + 0.5 - self.w as f64 * 0.5, self.h as f64 * 0.5 - (y + 0.5));
+        let (sx, sy) = (x + 0.5 - self.mid[0], self.mid[1] - (y + 0.5));
         if self.ortho {
             (self.c + self.right * (sx / self.k) + self.up * (sy / self.k) + self.back * 1e6, -self.back)
         } else {
@@ -475,13 +499,14 @@ fn build_camera(o: &RenderOptions, pts: &[Vec3]) -> Result<Cam, String> {
     let mut bb = Aabb::empty();
     pts.iter().for_each(|&p| bb.include(p));
     let (w, h) = (o.width, o.height);
+    let mid = o.center_px.unwrap_or([w as f64 * 0.5, h as f64 * 0.5]);
     let ortho = o.is_ortho();
     let mut c = o.target.map(Vec3::from_array).unwrap_or_else(|| bb.center());
     if let (true, Some(_), Some(k)) = (ortho, o.target, o.px_per_unit) {
         if !(k.is_finite() && k > 0.0) {
             return Err("px_per_unit must be > 0".into());
         }
-        return Ok(Cam { w, h, right, up, back, c, ortho, k, eye: c + back * 1e6, near: 0.0 });
+        return Ok(Cam { w, h, mid, right, up, back, c, ortho, k, eye: c + back * 1e6, near: 0.0 });
     }
     if ortho {
         let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
@@ -498,14 +523,14 @@ fn build_camera(o: &RenderOptions, pts: &[Vec3]) -> Result<Cam, String> {
         }
         let ext = |half: f64, px: usize| (px as f64 * 0.5) / (half.max(1e-9) * 1.1);
         let k = ext(x1, w).min(ext(y1, h)) * o.zoom;
-        Ok(Cam { w, h, right, up, back, c, ortho, k, eye: c + back * 1e6, near: 0.0 })
+        Ok(Cam { w, h, mid, right, up, back, c, ortho, k, eye: c + back * 1e6, near: 0.0 })
     } else {
         let r = pts.iter().map(|&p| (p - c).len()).fold(0.0, f64::max).max(1e-6);
         let fov_y = 30f64.to_radians();
         let f = (h as f64 * 0.5) / (fov_y * 0.5).tan();
-        let persp = |c: Vec3, dist: f64| Cam { w, h, right, up, back, c, ortho, k: f, eye: c + back * dist, near: (dist * 1e-3).max(1e-9) };
+        let persp = |c: Vec3, dist: f64| Cam { w, h, mid, right, up, back, c, ortho, k: f, eye: c + back * dist, near: (dist * 1e-3).max(1e-9) };
         if let (Some(_), Some(dist)) = (o.target, o.distance) {
-            return Ok(persp(c, dist));
+            return Ok(Cam { k: o.px_per_unit.map_or(f, |s| s * dist), ..persp(c, dist) });
         }
         // Start from the bounding sphere in the narrower image side, then tighten to the
         // projected bounds (and recentre on them unless a target was given).
@@ -846,7 +871,7 @@ pub fn render_look(parts: &[LookPart<'_>], refs: &[RefImage], o: &RenderOptions)
         (c, n)
     };
     for y in 0..h {
-        let bg = mix3(BG_TOP, BG_BOTTOM, y as f32 / h as f32).map(srgb_to_linear);
+        let bg = o.bg.unwrap_or_else(|| mix3(BG_TOP, BG_BOTTOM, y as f32 / h as f32)).map(srgb_to_linear);
         for x in 0..w {
             let i = y * w + x;
             let ti = r.id[i];
@@ -903,7 +928,7 @@ pub fn render_look(parts: &[LookPart<'_>], refs: &[RefImage], o: &RenderOptions)
     // Ghosted parts fade toward the background.
     if any_hl {
         for y in 0..h {
-            let bg = mix3(BG_TOP, BG_BOTTOM, y as f32 / h as f32).map(srgb_to_linear);
+            let bg = o.bg.unwrap_or_else(|| mix3(BG_TOP, BG_BOTTOM, y as f32 / h as f32)).map(srgb_to_linear);
             for x in 0..w {
                 let i = y * w + x;
                 if r.id[i] != NONE && !hl[usize::from(tris[r.id[i] as usize].part)] {
@@ -1232,6 +1257,14 @@ pub fn sheet_cols(n: usize) -> usize {
     if n == 4 { 2 } else { n.clamp(1, 3) }
 }
 
+/// A comma list with two numbers in a row reads as two azimuths, though `145,20` alone is one view.
+fn sheet_pair_note(specs: &[&str]) -> Option<String> {
+    let number = |s: &str| named_view(s).is_none() && s.parse::<f64>().is_ok();
+    let pair = specs.windows(2).find(|w| number(w[0]) && number(w[1]))?;
+    let (a, b) = (pair[0], pair[1]);
+    Some(format!("sheet: {a} and {b} are two tiles (azimuths); for one view at azimuth {a}, elevation {b} write {a}:{b}"))
+}
+
 pub fn render_sheet(parts: &[LookPart<'_>], refs: &[RefImage], tiles: &str, o: &RenderOptions) -> Result<Image, String> {
     let specs = sheet_tiles(tiles);
     if specs.is_empty() {
@@ -1242,7 +1275,7 @@ pub fn render_sheet(parts: &[LookPart<'_>], refs: &[RefImage], tiles: &str, o: &
     let (tw, th) = (o.width, o.height);
     let (sw, sh) = (tw * cols, th * rows);
     let mut rgba = vec![255u8; sw * sh * 4];
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = sheet_pair_note(&specs).into_iter().collect();
     for (k, spec) in specs.iter().enumerate() {
         let mut to = o.clone();
         to.set_view(spec)?;
@@ -1279,6 +1312,24 @@ pub fn render_sheet(parts: &[LookPart<'_>], refs: &[RefImage], tiles: &str, o: &
 mod tests {
     use super::*;
     use crate::mesh::Material;
+
+    #[test]
+    fn a_flat_background_fills_the_frame() {
+        let m = cube(Vec3::ZERO, 1.0);
+        let parts = [LookPart { name: "a", mesh: &m }];
+        let mut o = RenderOptions { width: 64, height: 64, info: false, scale_bar: false, ..RenderOptions::default() };
+        o.set("bg", "#204060").unwrap();
+        let img = render_look(&parts, &[], &o).unwrap();
+        assert_eq!((&img.rgba[..3], &img.rgba[64 * 63 * 4..][..3]), (&[32, 64, 96][..], &[32, 64, 96][..]));
+        assert!(o.set("bg", "sky").unwrap_err().contains("RRGGBB"));
+    }
+
+    #[test]
+    fn a_sheet_says_when_two_numbers_became_two_tiles() {
+        let note = |t: &str| sheet_pair_note(&sheet_tiles(t));
+        assert!(note("145,20,left").unwrap().contains("write 145:20"));
+        assert!(note("34,20,left").is_none() && note("145,20;left").is_none() && note("145:20,left").is_none());
+    }
 
     fn cube(at: Vec3, s: f64) -> PolyMesh {
         let mut m = crate::primitives::make_box(s, s, s, 0);

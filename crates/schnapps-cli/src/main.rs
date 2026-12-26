@@ -9,6 +9,19 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 
+/// Text of the script at `path`. A model file (.glb, .gltf, .stl, .obj) reads as the script that
+/// loads it, so `look`, `check`, `render` and `lint` take a finished model as they take a script.
+pub(crate) fn read_script(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let name = p.file_name().and_then(|n| n.to_str()).filter(|n| !n.contains(['"', '\\', '\n']));
+    match (ext.as_str(), name) {
+        ("glb", Some(name)) if p.exists() => Ok(format!("load(\"{name}\", parts=true)\n")),
+        ("gltf" | "stl" | "obj", Some(name)) if p.exists() => Ok(format!("model = load(\"{name}\")\n")),
+        _ => std::fs::read_to_string(path).map_err(|e| format!("cannot read '{path}': {e}")),
+    }
+}
+
 mod camera;
 mod check;
 mod look;
@@ -42,6 +55,7 @@ const LOOK_VALUE_FLAGS: &[&str] = &[
     "--sheet",
     "--hide",
     "--cols",
+    "--bg",
 ];
 /// `schnapps render` switches: flag, option key, value.
 const LOOK_BOOL_FLAGS: &[(&str, &str, &str)] = &[
@@ -110,7 +124,7 @@ fn render_look(
     std::fs::write(out, img.to_png()).map_err(|e| err(format!("write {}: {e}", out.display())))
 }
 
-const LOOK_OPTIONS: &str = "[--az DEG --el DEG] [--ortho|--persp] [--target X,Y,Z] [--focus A,B] [--highlight A,B] [--sheet \"34,left,front,top,back\"] [--cols N] [--hide \"A,B*\"] [--colliders] [--wire] [--labels] [--grid] [--no-outline] [--no-ao] [--no-tex] [--no-ref] [--no-scale] [--no-info] [--title TEXT]";
+const LOOK_OPTIONS: &str = "[--az DEG --el DEG] [--ortho|--persp] [--target X,Y,Z] [--focus A,B] [--highlight A,B] [--sheet \"34,left,front,top,back\"] [--cols N] [--bg white|grey|black|RRGGBB] [--hide \"A,B*\"] [--colliders] [--wire] [--labels] [--grid] [--no-outline] [--no-ao] [--no-tex] [--no-ref] [--no-scale] [--no-info] [--title TEXT]";
 const PREVIEW_OPTIONS: &str =
     "[--size PX] [--view quad|sheet|front|back|right|left|top|iso|34|AZ,EL] [--part NAME [--zoom F]] [--mode shaded|section|wire|scale] [--aa]";
 const DRAW_OPTIONS: &str = "[--callouts] [--fit SPEC]";
@@ -1312,10 +1326,7 @@ fn main() {
             }
             buf
         }
-        Some(path) => match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) => fail_io(format!("cannot read '{path}': {e}")),
-        },
+        Some(path) => read_script(path).unwrap_or_else(|e| fail_io(e)),
     };
 
     let mut scene = Scene::new();

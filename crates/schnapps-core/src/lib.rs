@@ -32,6 +32,7 @@ pub mod export_opts;
 mod fasthash;
 pub mod features;
 pub(crate) mod formats;
+pub mod flex;
 pub mod fs_roots;
 pub mod hull;
 pub mod import;
@@ -45,6 +46,7 @@ pub mod mesh;
 pub mod op_cache;
 pub mod ops;
 pub mod organic;
+pub mod pattern;
 pub mod primitives;
 pub mod quad_ring;
 pub mod remesh;
@@ -65,6 +67,7 @@ pub mod uv;
 pub mod uv_policy;
 
 pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
+pub use flex::Flex;
 pub use anim::{Animation, ClipHit, ClipHits, Ease, Motion, Track};
 pub use codecs::base64_encode;
 pub use convert::{

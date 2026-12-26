@@ -637,6 +637,7 @@ pub fn bake_ao_tex(
         }
         for mat in &mut m.materials {
             mat.occlusion_tex = Some(ao_tex.clone());
+            mat.occlusion_on_uv = false;
             mat.wear_tex = wear_tex.clone();
         }
     }

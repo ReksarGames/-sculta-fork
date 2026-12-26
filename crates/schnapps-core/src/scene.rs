@@ -11,6 +11,7 @@ use crate::export_opts::{
     ExportSettings, GlbOptions,
 };
 use crate::features::{extract_features, MeshFeatures};
+use crate::flex::{Flex, Rig};
 use crate::import::GlbImportWarnings;
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::MeshInvariants;
@@ -751,6 +752,31 @@ pub struct SceneLight {
     pub outer_cone_deg: f64,
 }
 
+/// Index of the node at `path` (names joined with `/`) below the roots of a glTF scene.
+fn find_node(root: &serde_json::Value, path: &str) -> Option<usize> {
+    let mut level = &root["scenes"][0]["nodes"];
+    let mut found = None;
+    for name in path.split('/') {
+        let i = level
+            .as_array()?
+            .iter()
+            .filter_map(|i| i.as_u64())
+            .find(|&i| root["nodes"][i as usize]["name"] == name)? as usize;
+        level = &root["nodes"][i]["children"];
+        found = Some(i);
+    }
+    found
+}
+
+/// A named place in the exported tree with no mesh: a screen anchor, a seat, a muzzle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmptyNode {
+    /// Position and turn in the scene, whatever the parent is.
+    pub frame: Trs,
+    /// Part or group path that carries it; `None` = the scene root.
+    pub parent: Option<String>,
+}
+
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct SceneSnapshot {
@@ -764,6 +790,8 @@ pub struct SceneSnapshot {
     refimages: BTreeMap<String, crate::render::look::RefImage>,
     animations: Vec<Animation>,
     collider_parts: BTreeMap<String, String>,
+    flexes: BTreeMap<String, Flex>,
+    empties: BTreeMap<String, EmptyNode>,
     scalars: BTreeMap<String, f64>,
     consumed_operands: BTreeSet<String>,
     part_order: Vec<String>,
@@ -857,6 +885,12 @@ struct SceneMeta {
     refimages: BTreeMap<String, crate::render::look::RefImage>,
     /// The part each `collider()` node was made for, until `parent()` puts it elsewhere.
     collider_parts: BTreeMap<String, String>,
+    /// Parts whose two ends are tied to other parts, by `flex()`.
+    flexes: BTreeMap<String, Flex>,
+    /// Nodes without a mesh (`empty()`).
+    empties: BTreeMap<String, EmptyNode>,
+    /// `bake_ao()` or `bake_wear()` ran: vertex colors hold a bake, not only paint.
+    vertex_baked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2419,13 +2453,19 @@ impl Scene {
             frames.insert(path.as_str(), Trs::from_translation(*pivot));
         }
         // Clips also need every node on its own pivot.
-        if !part_paths.is_empty() || !self.animations.is_empty() {
+        if !part_paths.is_empty() || !self.animations.is_empty() || !self.meta.empties.is_empty() {
             opts.deduplicate = false;
         }
         for clip in &self.animations {
             self.check_animation(clip)?;
         }
-        let glb = crate::export::write_grouped_scene_glb(
+        let rigs = if self.animations.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.rigs().map_err(SceneError::OpFailed)?
+        };
+        let skins = self.skins(&rigs, &frames, opts.yup);
+        let mut glb = crate::export::write_grouped_scene_glb(
             &nodes,
             self.parts.len(),
             self.unit,
@@ -2435,6 +2475,13 @@ impl Scene {
             Some(self.glb_cache.get_or_init(Arc::default)),
         )
         .map_err(SceneError::OpFailed)?;
+        if !skins.is_empty() {
+            glb = crate::flex::write_skins(&glb, &skins, opts.yup, self.unit.meters_per_unit())
+                .map_err(SceneError::OpFailed)?;
+        }
+        if !self.meta.empties.is_empty() {
+            glb = self.write_empties(&glb, &frames, opts.yup)?;
+        }
         let extras: Vec<(&str, serde_json::Value)> = self
             .parts
             .iter()
@@ -2750,13 +2797,15 @@ impl Scene {
         let mut wear = None;
         let mut normal = None;
         for m in mats {
-            ao = ao.or(m.occlusion_tex.as_ref());
+            // A loaded map in the uv layout stays inside the GLB.
+            ao = ao.or(m.occlusion_tex.as_ref().filter(|_| !m.occlusion_on_uv));
             wear = wear.or(m.wear_tex.as_ref());
             normal = normal.or(m.normal_tex.as_ref());
         }
         let stem = glb.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
         for (tex, suffix) in [(ao, "ao"), (wear, "wear"), (normal, "normal")] {
-            if let Some(t) = tex {
+            // Baked maps are PNG; a JPEG here came with a loaded model and stays inside the GLB.
+            if let Some(t) = tex.filter(|t| t.data.starts_with(b"\x89PNG")) {
                 let out = glb.with_file_name(format!("{stem}_{suffix}.png"));
                 std::fs::write(&out, &t.data)
                     .map_err(|e| SceneError::OpFailed(format!("write {}: {e}", out.display())))?;
@@ -2897,6 +2946,8 @@ impl Scene {
             refimages: self.meta.refimages.clone(),
             animations: self.animations.clone(),
             collider_parts: self.meta.collider_parts.clone(),
+            flexes: self.meta.flexes.clone(),
+            empties: self.meta.empties.clone(),
             scalars: self.meta.scalars.clone(),
             consumed_operands: self.meta.consumed_operands.clone(),
             part_order: self.part_order.clone(),
@@ -2921,6 +2972,8 @@ impl Scene {
         self.meta.refimages = snap.refimages;
         self.animations = snap.animations;
         self.meta.collider_parts = snap.collider_parts;
+        self.meta.flexes = snap.flexes;
+        self.meta.empties = snap.empties;
         self.meta.scalars = snap.scalars;
         self.meta.consumed_operands = snap.consumed_operands;
         self.part_order = snap.part_order;
@@ -3601,6 +3654,7 @@ impl Scene {
         let removed_inst = self.instances.remove(name).is_some();
         let removed_occ = self.occluders.remove(name).is_some();
         self.meta.part_groups.remove(name);
+        self.meta.flexes.remove(name);
         self.meta.collider_parts
             .retain(|collider, part| collider != name && part != name);
         self.meta.consumed_operands.remove(name);
@@ -3682,6 +3736,7 @@ impl Scene {
     /// Add a clip, or replace the one with its name.
     pub fn set_animation(&mut self, clip: Animation) -> Result<(), SceneError> {
         self.check_animation(&clip)?;
+        self.rigs().map_err(SceneError::OpFailed)?;
         if let Some(twin) = self
             .animation(&clip.name)
             .ok()
@@ -3729,9 +3784,22 @@ impl Scene {
     /// [`Scene::posed`] into a copy of this scene, replacing only what the clip moves.
     pub(crate) fn pose_into(&self, out: &mut Self, clip: &Animation, t: f64) {
         let own = self.motions(clip, t);
+        let rigs = self.rigs().unwrap_or_default();
         for (name, entry) in &self.parts {
-            if let Some(trs) = carried(&own, &self.node_path(name)) {
-                let mut mesh = trs.rigid().transform_mesh(&entry.mesh);
+            let trs = carried(&own, &self.node_path(name));
+            let bent = rigs
+                .get(name.as_str())
+                .and_then(|rig| Some((rig, self.rig_joints(rig, &own)?)));
+            if trs.is_some() || bent.is_some() {
+                let trs = trs.unwrap_or(Trs::IDENTITY);
+                let mut mesh = match bent {
+                    Some((rig, joints)) => {
+                        let mut mesh = PolyMesh::clone(&entry.mesh);
+                        rig.bend(&mut mesh, &joints);
+                        mesh
+                    }
+                    None => trs.rigid().transform_mesh(&entry.mesh),
+                };
                 if trs.scale[0] == 0.0 {
                     // Hidden: a point inside itself draws nothing and leaves the framing alone.
                     let centre = mesh.aabb().center();
@@ -3764,6 +3832,135 @@ impl Scene {
                 }
             }
         }
+    }
+
+    /// Tie the ends of part `name` to two parts or groups: it bends and stretches between them when a
+    /// clip moves them. Returns a warning when the part cannot bend well.
+    pub fn set_flex(&mut self, name: &str, flex: Flex) -> Result<Option<String>, SceneError> {
+        let fail = |e| SceneError::OpFailed(format!("flex '{name}': {e}"));
+        let rig = self.rig(name, &flex).map_err(fail)?;
+        self.meta.flexes.insert(name.to_string(), flex);
+        self.revision += 1;
+        // A quarter of the length without a vertex shows as a corner.
+        Ok((rig.gap > 0.25).then(|| {
+            format!(
+                "flex '{name}': {:.0}% of its length has no vertices and stays straight; give its path more points or smooth=",
+                100.0 * rig.gap
+            )
+        }))
+    }
+
+    /// Names of the flexible parts.
+    pub fn flexible_parts(&self) -> Vec<&str> {
+        self.meta.flexes.keys().map(String::as_str).collect()
+    }
+
+    fn rig(&self, name: &str, flex: &Flex) -> Result<Rig, String> {
+        let part = self.parts.get(name).ok_or("no such part")?;
+        let own = self.part_node_path(name);
+        let mut held = Vec::new();
+        for end in &flex.ends {
+            let path = self.part_node_path(end);
+            if own == path {
+                return Err("a part cannot hold its own end".into());
+            }
+            if self.meta.flexes.contains_key(end) {
+                return Err(format!("'{end}' is flexible itself; tie both to a part that is not"));
+            }
+            let nodes: Vec<SceneExportNode<'_>> = self
+                .placed_nodes()
+                .filter(|n| {
+                    let node = n.group.map_or_else(|| n.name.to_string(), |g| format!("{g}/{}", n.name));
+                    node != own && is_under(&node, &path) && !self.meta.flexes.contains_key(n.name)
+                })
+                .collect();
+            if nodes.is_empty() {
+                return Err(format!("unknown part or group '{end}' (existing parts: {})", self.part_list_str()));
+            }
+            held.push(nodes);
+        }
+        let near = |end: usize, p: Vec3| {
+            let mut best = f64::INFINITY;
+            for node in &held[end] {
+                for f in &node.mesh.faces {
+                    let at = |i: usize| node.trs.apply_point(node.mesh.verts[f.verts[i]]);
+                    for i in 2..f.verts.len() {
+                        let q = crate::spatial::closest_pt_on_tri(p, at(0), at(i - 1), at(i));
+                        best = best.min((q - p).len());
+                    }
+                }
+            }
+            best
+        };
+        Rig::new(&part.mesh, flex, near)
+    }
+
+    /// Every flexible part, measured on its present mesh.
+    fn rigs(&self) -> Result<BTreeMap<&str, Rig>, String> {
+        self.meta
+            .flexes
+            .iter()
+            .map(|(name, flex)| {
+                let rig = self.rig(name, flex).map_err(|e| format!("flex '{name}': {e}"))?;
+                Ok((name.as_str(), rig))
+            })
+            .collect()
+    }
+
+    /// Joints of a flexible part in scene space, or `None` while neither end moves.
+    fn rig_joints(&self, rig: &Rig, own: &BTreeMap<String, Trs>) -> Option<Vec<Trs>> {
+        let [a, b] = [0, 1].map(|i| carried(own, &self.part_node_path(&rig.ends[i])));
+        if a.is_none() && b.is_none() {
+            return None;
+        }
+        let [a, b] = [a, b].map(|t| t.unwrap_or(Trs::IDENTITY).rigid());
+        Some(rig.joints(&a, &b))
+    }
+
+    /// What the file needs to bend the flexible parts in every clip that moves an end of theirs.
+    fn skins<'a>(
+        &'a self,
+        rigs: &'a BTreeMap<&'a str, Rig>,
+        frames: &BTreeMap<&str, Trs>,
+        yup: bool,
+    ) -> Vec<crate::flex::Skin<'a>> {
+        let k = self.unit.meters_per_unit();
+        let mut out = Vec::new();
+        for (name, rig) in rigs {
+            let group = self.node_group(name);
+            let above = |own: &BTreeMap<String, Trs>| {
+                let moved = group.as_deref().and_then(|g| carried(own, g));
+                moved.unwrap_or(Trs::IDENTITY).rigid()
+            };
+            let mut clips = Vec::new();
+            for (i, clip) in self.animations.iter().enumerate() {
+                let times = crate::flex::key_times(clip);
+                let poses: Option<Vec<Vec<Trs>>> = times
+                    .iter()
+                    .map(|&t| {
+                        let own = self.motions(clip, t);
+                        let above = above(&own);
+                        let joints = self.rig_joints(rig, &own)?;
+                        Some(joints.into_iter().map(|j| j.relative_to_rigid(&above)).collect())
+                    })
+                    .collect();
+                clips.extend(poses.map(|poses| (i, times, poses)));
+            }
+            if clips.is_empty() {
+                continue;
+            }
+            let rest = group.as_deref().and_then(|g| frames.get(g));
+            out.push(crate::flex::Skin {
+                part: name,
+                rig,
+                pivot: crate::export_opts::prepare_part(&self.parts[*name].mesh, &self.export_settings).1,
+                above: rest
+                    .map_or(Trs::IDENTITY, |f| Trs::IDENTITY.relative_to_rigid(f))
+                    .to_gltf_space(yup, k),
+                clips,
+            });
+        }
+        out
     }
 
     /// Finds the pivot of a part or group that a clip names.
@@ -3923,6 +4120,8 @@ impl Scene {
         }
         let steps = (clip.length() * 30.0).ceil().clamp(1.0, 300.0);
         let mut pts = Vec::new();
+        let mut rigs = self.rigs().unwrap_or_default();
+        rigs.retain(|name, _| keep(name));
         for i in 0..=steps as usize {
             let own = self.motions(clip, clip.length() * i as f64 / steps);
             for (path, corners) in &boxes {
@@ -3930,6 +4129,12 @@ impl Scene {
                     Some(trs) => pts.extend(corners.map(|p| trs.rigid().apply_point(p))),
                     None if i == 0 => pts.extend(corners),
                     None => {}
+                }
+            }
+            for rig in rigs.values() {
+                for joint in self.rig_joints(rig, &own).into_iter().flatten() {
+                    let (p, r) = (Vec3::from_array(joint.translation), Vec3::splat(rig.radius));
+                    pts.extend(corners(Aabb { min: p - r, max: p + r }));
                 }
             }
         }
@@ -3957,6 +4162,8 @@ impl Scene {
             .placed_nodes()
             .enumerate()
             .filter(|(_, n)| !is_collider_name(n.name) && !self.meta.consumed_operands.contains(n.name))
+            // A flexible part has no rigid shape to compare.
+            .filter(|(_, n)| !self.meta.flexes.contains_key(n.name))
             .map(|(i, n)| {
                 let path = if i < self.parts.len() {
                     self.node_path(n.name)
@@ -4089,6 +4296,97 @@ impl Scene {
         Ok(out)
     }
 
+    /// Add a node without a mesh to the exported tree, or move the one of that name.
+    pub fn set_empty(&mut self, name: &str, node: EmptyNode) -> Result<(), SceneError> {
+        if name.is_empty() || name.contains('/') {
+            return Err(SceneError::OpFailed(format!(
+                "node name '{name}' must not be empty or contain '/'; give the path in parent=\"A/B\""
+            )));
+        }
+        if self.has_part(name) || self.instances.contains_key(name) {
+            return Err(SceneError::OpFailed(format!(
+                "'{name}' is a part; an empty node needs a name of its own"
+            )));
+        }
+        if let Some(p) = &node.parent {
+            if !self.has_part(p) && !self.has_children_under(p) {
+                return Err(SceneError::OpFailed(format!(
+                    "parent '{p}' is neither a part nor a group (parts: {})",
+                    self.part_list_str()
+                )));
+            }
+        }
+        self.meta.empties.insert(name.to_string(), node);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Nodes without a mesh, by name.
+    pub fn empties(&self) -> &BTreeMap<String, EmptyNode> {
+        &self.meta.empties
+    }
+
+    /// Append the [`EmptyNode`]s to a written GLB, each under the node of its parent.
+    fn write_empties(
+        &self,
+        glb: &[u8],
+        frames: &BTreeMap<&str, Trs>,
+        yup: bool,
+    ) -> Result<Vec<u8>, SceneError> {
+        let mut lost = None;
+        let glb = crate::export_opts::patch_glb_json(glb, |root| {
+            for (name, node) in &self.meta.empties {
+                let mut frame = node.frame;
+                let mut holder = None;
+                if let Some(parent) = &node.parent {
+                    let (path, above) = match self.parts.get(parent) {
+                        Some(e) => (
+                            self.node_path(parent),
+                            Trs::from_translation(crate::export_opts::effective_pivot(
+                                &e.mesh,
+                                &self.export_settings,
+                            )),
+                        ),
+                        None => (
+                            parent.clone(),
+                            frames.get(parent.as_str()).copied().unwrap_or(Trs::IDENTITY),
+                        ),
+                    };
+                    frame = frame.relative_to_rigid(&above.rigid());
+                    holder = find_node(root, &path);
+                    if holder.is_none() {
+                        lost = Some(format!("empty '{name}': no node '{path}' in the file"));
+                        return;
+                    }
+                }
+                let frame = frame.to_gltf_space(yup, self.unit.meters_per_unit());
+                let mut json = serde_json::json!({ "name": name });
+                if frame.has_translation() {
+                    json["translation"] = serde_json::json!(frame.translation.map(|v| v as f32));
+                }
+                if frame.has_rotation() {
+                    json["rotation"] = serde_json::json!(frame.rotation.map(|v| v as f32));
+                }
+                let Some(nodes) = root["nodes"].as_array_mut() else { return };
+                let index = serde_json::json!(nodes.len());
+                nodes.push(json);
+                let siblings = match holder {
+                    Some(h) => &mut nodes[h]["children"],
+                    None => &mut root["scenes"][0]["nodes"],
+                };
+                match siblings.as_array_mut() {
+                    Some(list) => list.push(index),
+                    None => *siblings = serde_json::json!([index]),
+                }
+            }
+        })
+        .map_err(SceneError::OpFailed)?;
+        match lost {
+            Some(e) => Err(SceneError::OpFailed(e)),
+            None => Ok(glb),
+        }
+    }
+
     /// Point the clips and colliders at a part's new name. Call it before the old part is removed.
     pub fn rename_part_refs(&mut self, old: &str, new: &str) {
         let renamed = |n: String| if n == old { new.to_string() } else { n };
@@ -4096,6 +4394,15 @@ impl Scene {
             .into_iter()
             .map(|(c, p)| (renamed(c), renamed(p)))
             .collect();
+        self.meta.flexes = std::mem::take(&mut self.meta.flexes)
+            .into_iter()
+            .map(|(part, flex)| (renamed(part), Flex { ends: flex.ends.map(renamed), ..flex }))
+            .collect();
+        for parent in self.meta.empties.values_mut().filter_map(|e| e.parent.as_mut()) {
+            if parent == old {
+                *parent = new.to_string();
+            }
+        }
         for track in self.animations.iter_mut().flat_map(|a| &mut a.tracks) {
             if track.part == old {
                 track.part = new.to_string();
@@ -4156,6 +4463,9 @@ impl Scene {
         };
         let check = |track: &Track| -> Result<(), String> {
             let name = &track.part;
+            if self.meta.flexes.contains_key(name) {
+                return Err(format!("'{name}' is flexible: it follows the parts that hold its ends, so move those"));
+            }
             let (hinged, add) = find(name)?;
             if !hinged && matches!(track.motion, Motion::Turn(_) | Motion::Aim(_)) {
                 return Err(format!("'{name}' has no hinge to turn about; add {add}"));
@@ -4344,14 +4654,29 @@ impl Scene {
         ao: Option<&crate::bake::AoParams>,
         wear: Option<&crate::bake::WearParams>,
     ) -> Result<(Vec<String>, crate::bake::AoRefineStats), SceneError> {
+        self.bake_parts_except(ao, wear, &[])
+    }
+
+    /// [`Self::bake_parts`] that leaves the parts `skip` as they are: they still shade the others.
+    pub fn bake_parts_except(
+        &mut self,
+        ao: Option<&crate::bake::AoParams>,
+        wear: Option<&crate::bake::WearParams>,
+        skip: &[String],
+    ) -> Result<(Vec<String>, crate::bake::AoRefineStats), SceneError> {
+        for n in skip {
+            self.get_part(n)?;
+        }
         // Collider-only nodes (`collider()`) are invisible in game: neither baked nor occluding,
         // else a hull around a part would cap the rays leaving its own concave surfaces.
-        let names: Vec<String> = self
+        let (names, kept): (Vec<String>, Vec<String>) = self
             .parts
             .keys()
             .filter(|n| !n.ends_with("colonly"))
             .cloned()
-            .collect();
+            .partition(|n| !skip.contains(n));
+        let kept_meshes: Vec<Arc<PolyMesh>> =
+            kept.iter().map(|n| Arc::clone(&self.parts[n].mesh)).collect();
         let mut meshes: Vec<PolyMesh> = names
             .iter()
             .map(|n| (*self.parts[n].mesh).clone())
@@ -4362,11 +4687,13 @@ impl Scene {
             .flatten()
             .map(|i| i.trs.transform_mesh(&i.mesh))
             .collect();
-        let inst_refs: Vec<&PolyMesh> = inst_meshes
+        let inst_refs: Vec<&PolyMesh> = kept_meshes
             .iter()
+            .map(|m| &**m)
+            .chain(&inst_meshes)
             .chain(self.occluders.values().map(|m| &**m))
             .collect();
-        let sets = self.bake_sets(&names);
+        let sets = self.bake_sets(&[&names[..], &kept[..]].concat());
         let mut added = crate::bake::AoRefineStats::default();
         if let Some(p) = ao {
             added = crate::bake::bake_ao(&mut meshes, &inst_refs, &sets, p)
@@ -4393,7 +4720,95 @@ impl Scene {
             self.parts.insert(name.clone(), Arc::new(next));
         }
         self.revision += 1;
+        self.meta.vertex_baked |= !names.is_empty();
         Ok((names, added))
+    }
+
+    /// Whether `bake_ao()` or `bake_wear()` has written vertex colors in this scene.
+    pub fn vertex_baked(&self) -> bool {
+        self.meta.vertex_baked
+    }
+
+    /// Give the look of `mat` to every material that was only named so far (default grey, same
+    /// name) in parts and instances; baked textures stay. Returns whether anything used it.
+    pub fn define_named_material(&mut self, mat: &crate::Material) -> bool {
+        let grey = crate::Material {
+            name: mat.name.clone(),
+            roughness: 0.5, // what `mat("Name")` leaves out
+            ..Default::default()
+        };
+        let named_only = |m: &crate::Material| {
+            let bare = crate::Material {
+                occlusion_tex: None,
+                occlusion_on_uv: false,
+                orm_tex: None,
+                wear_tex: None,
+                normal_tex: None,
+                ..m.clone()
+            };
+            bare == grey
+        };
+        let redefine = |mesh: &PolyMesh| {
+            let mut out = mesh.clone();
+            for m in out.materials.iter_mut().filter(|m| named_only(m)) {
+                *m = crate::Material {
+                    occlusion_tex: m.occlusion_tex.take(),
+                    occlusion_on_uv: m.occlusion_on_uv,
+                    orm_tex: m.orm_tex.take(),
+                    wear_tex: m.wear_tex.take(),
+                    normal_tex: m.normal_tex.take(),
+                    ..mat.clone()
+                };
+            }
+            // The mesh may also hold the defined material already: keep one slot.
+            for i in (1..out.materials.len()).rev() {
+                if let Some(j) = out.materials[..i].iter().position(|m| *m == out.materials[i]) {
+                    out.materials.remove(i);
+                    for f in &mut out.faces {
+                        match (f.mat_id as usize).cmp(&i) {
+                            std::cmp::Ordering::Equal => f.mat_id = j as u16,
+                            std::cmp::Ordering::Greater => f.mat_id -= 1,
+                            std::cmp::Ordering::Less => {}
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let mut used = false;
+        for entry in self.parts.values_mut() {
+            if entry.mesh.materials.iter().any(named_only) {
+                *entry = Arc::new(CachedPart::new(
+                    Arc::new(redefine(&entry.mesh)),
+                    entry.inv.clone(),
+                    entry.certs,
+                    entry.checks.overlap.get().copied(),
+                    entry.checks.self_ix.get().copied(),
+                ));
+                used = true;
+            }
+        }
+        // Copies of one `inst()` share their mesh, and must go on sharing it.
+        let mut done: Vec<(Arc<PolyMesh>, Arc<PolyMesh>)> = Vec::new();
+        for inst in self.instances.values_mut().flatten() {
+            if !inst.mesh.materials.iter().any(named_only) {
+                continue;
+            }
+            let new = match done.iter().find(|(old, _)| Arc::ptr_eq(old, &inst.mesh)) {
+                Some((_, new)) => Arc::clone(new),
+                None => {
+                    let new = Arc::new(redefine(&inst.mesh));
+                    done.push((Arc::clone(&inst.mesh), Arc::clone(&new)));
+                    new
+                }
+            };
+            inst.mesh = new;
+            used = true;
+        }
+        if used {
+            self.revision += 1;
+        }
+        used
     }
 
     /// Give UVs to faces of textured materials that have none (glTF cannot sample an image
@@ -5750,6 +6165,14 @@ impl Scene {
         if self.unit != Unit::default() {
             let _ = write!(text, " unit={}", self.unit);
         }
+        // Faces are polygons (`F=`); a budget is counted in triangles, as the exported file has them.
+        let tris = |m: &PolyMesh| -> usize { m.faces.iter().map(|f| f.verts.len().saturating_sub(2)).sum() };
+        text.push_str(" tris=");
+        crate::export::push_usize_str(
+            &mut text,
+            self.parts.values().map(|e| tris(&e.mesh)).sum::<usize>()
+                + self.instances.values().flatten().map(|i| tris(&i.mesh)).sum::<usize>(),
+        );
         text.push_str(&body);
         if !diff.is_empty() {
             text.push_str("\ndiff: ");
@@ -5866,7 +6289,7 @@ impl Scene {
                 &entry.inv,
                 entry.mesh.placement_count,
                 &entry.mesh.intents,
-                || entry.sealed_cavities(),
+                || entry.sealed_cavities() + crate::boolean::count_held_shells(&entry.mesh),
                 || crate::boolean::describe_shells(&entry.mesh),
                 total_objs,
                 opts,
@@ -5898,7 +6321,10 @@ impl Scene {
         for (inst_name, list) in &self.instances {
             if let Some(first) = list.first() {
                 let inv = MeshInvariants::compute(&first.mesh);
-                let cavities = || crate::boolean::count_sealed_cavities(&first.mesh);
+                let cavities = || {
+                    crate::boolean::count_sealed_cavities(&first.mesh)
+                        + crate::boolean::count_held_shells(&first.mesh)
+                };
                 lint_part(
                     inst_name,
                     &inv,
@@ -6329,6 +6755,16 @@ fn carried(own: &BTreeMap<String, Trs>, path: &str) -> Option<Trs> {
 /// the inverse of the glTF writer's `(x, z, -y)`.
 pub fn y_up_to_z_up(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
+}
+
+/// Turn `mesh` from Z-up script coordinates to Y-up ones, or back; an explicit pivot point goes along.
+pub fn turn_axes(mesh: &mut PolyMesh, to_y_up: bool) {
+    let turn = |v: Vec3| if to_y_up { Vec3::new(v.x, v.z, -v.y) } else { y_up_to_z_up(v) };
+    let (x, y, z) = (turn(Vec3::X), turn(Vec3::Y), turn(Vec3::Z));
+    mesh.rotate_mat3(&[[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]]);
+    if let Some(crate::mesh::Pivot::Point(p)) = &mut mesh.pivot {
+        *p = turn(Vec3::from_array(*p)).to_array();
+    }
 }
 
 /// Godot import suffixes that turn a glTF node into a collision shape.

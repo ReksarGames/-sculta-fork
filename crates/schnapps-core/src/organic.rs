@@ -12,6 +12,8 @@ use crate::spatial::closest_pt_on_tri;
 pub enum BlobPrim {
     Sphere { c: Vec3, r: f64 },
     Ellipsoid { c: Vec3, r: Vec3 },
+    /// Ellipsoid turned by `rot` degrees about X, Y, Z, in that order (like `rot(x, y, z)`).
+    TurnedEllipsoid { c: Vec3, r: Vec3, rot: Vec3 },
     /// Tapered capsule (round cone) from `a` (radius `ra`) to `b` (radius `rb`); thorns use `rb` ~ 0.
     Capsule { a: Vec3, b: Vec3, ra: f64, rb: f64 },
 }
@@ -149,6 +151,12 @@ impl BlobPrim {
                     k0 * (k0 - 1.0) / k1
                 }
             }
+            BlobPrim::TurnedEllipsoid { c, r, rot } => {
+                // The rows of the inverse are the columns of the rotation.
+                let m = Vec3::euler_xyz_deg_matrix(rot.x, rot.y, rot.z);
+                let inv: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| m[j][i]));
+                BlobPrim::Ellipsoid { c: Vec3::ZERO, r }.sdf((p - c).mul_mat3(&inv))
+            }
             // Inigo Quilez's exact round-cone distance.
             BlobPrim::Capsule { a, b, ra, rb } => {
                 let ba = b - a;
@@ -185,6 +193,13 @@ impl BlobPrim {
                 bb.include(c - r);
                 bb.include(c + r);
             }
+            BlobPrim::TurnedEllipsoid { c, r, rot } => {
+                let m = Vec3::euler_xyz_deg_matrix(rot.x, rot.y, rot.z);
+                let half = |row: [f64; 3]| Vec3::new(row[0] * r.x, row[1] * r.y, row[2] * r.z).len();
+                let h = Vec3::new(half(m[0]), half(m[1]), half(m[2]));
+                bb.include(c - h);
+                bb.include(c + h);
+            }
             BlobPrim::Capsule { a, b, ra, rb } => {
                 bb.include(a - Vec3::splat(ra));
                 bb.include(a + Vec3::splat(ra));
@@ -199,6 +214,9 @@ impl BlobPrim {
         let ok = match *self {
             BlobPrim::Sphere { c, r } => c.is_finite() && r.is_finite() && r > 0.0,
             BlobPrim::Ellipsoid { c, r } => c.is_finite() && r.is_finite() && r.x > 0.0 && r.y > 0.0 && r.z > 0.0,
+            BlobPrim::TurnedEllipsoid { c, r, rot } => {
+                rot.is_finite() && BlobPrim::Ellipsoid { c, r }.validate().is_ok()
+            }
             BlobPrim::Capsule { a, b, ra, rb } => {
                 let l = (b - a).len();
                 a.is_finite() && b.is_finite() && ra >= 0.0 && rb >= 0.0 && ra.max(rb) > 0.0 && l > (ra - rb).abs() + 1e-9

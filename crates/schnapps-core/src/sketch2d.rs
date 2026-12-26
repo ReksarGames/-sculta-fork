@@ -1022,6 +1022,80 @@ pub fn extrude_region_2d(
     merged.ok_or_else(|| "extrude2d: no valid outer 2D contours found".into())
 }
 
+/// Most holes of one [`make_extrude_2d_with_holes`].
+pub const MAX_HOLES: usize = 512;
+
+/// Closest distance between two closed loops, 0 when they cross or one lies inside the other.
+fn loop_gap(a: &[Pt2], b: &[Pt2]) -> f64 {
+    if point_in_loop_2d(a[0], b) || point_in_loop_2d(b[0], a) {
+        return 0.0;
+    }
+    for i in 0..a.len() {
+        for j in 0..b.len() {
+            if crate::curves::segs_properly_intersect(a[i], a[(i + 1) % a.len()], b[j], b[(j + 1) % b.len()]) {
+                return 0.0;
+            }
+        }
+    }
+    let from = |p: &[Pt2], q: &[Pt2]| p.iter().map(|&v| min_dist_to_poly_boundary(v, q)).fold(f64::INFINITY, f64::min);
+    from(a, b).min(from(b, a))
+}
+
+/// Copies of `hole` (a loop about the origin) on a grid of `pitch` inside `region`, whole holes only,
+/// at least `margin` from its outline and openings. `stagger` shifts every other row by half a
+/// pitch. The grid is centred; of the centred positions the one with the most holes is taken.
+pub fn perforate_2d(region: &[Vec<Pt2>], hole: &[Pt2], pitch: Pt2, margin: f64, stagger: bool) -> Result<Vec<Vec<Pt2>>, String> {
+    let (px, py) = pitch;
+    if ![px, py].iter().all(|v| v.is_finite() && *v > 1e-9) || !margin.is_finite() || margin < 0.0 {
+        return Err(format!("perforate2d: pitch must be > 0 and margin >= 0, got pitch=({px}, {py}), margin={margin}"));
+    }
+    let at = |x: f64, y: f64| -> Vec<Pt2> { hole.iter().map(|p| (p.0 + x, p.1 + y)).collect() };
+    let shift = if stagger { 0.5 * px } else { 0.0 };
+    if hole.len() < 3 || [(px, 0.0), (shift, py), (shift - px, py)].iter().any(|&(x, y)| loop_gap(hole, &at(x, y)) < 1e-3 * px.min(py)) {
+        return Err(format!("perforate2d: holes at pitch=({px}, {py}) touch each other; raise the pitch or make the hole smaller"));
+    }
+    let outline: Vec<&Vec<Pt2>> = region.iter().filter(|l| l.len() >= 3).collect();
+    let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for p in outline.iter().flat_map(|l| l.iter()) {
+        lo = (lo.0.min(p.0), lo.1.min(p.1));
+        hi = (hi.0.max(p.0), hi.1.max(p.1));
+    }
+    if outline.is_empty() {
+        return Err("perforate2d: the outline is empty".into());
+    }
+    let (w, h, cx, cy) = (hi.0 - lo.0, hi.1 - lo.1, 0.5 * (lo.0 + hi.0), 0.5 * (lo.1 + hi.1));
+    let (nx, ny) = ((0.5 * w / px).ceil() as i64 + 1, (0.5 * h / py).ceil() as i64 + 1);
+    if (2 * nx + 1).saturating_mul(2 * ny + 1) > 40 * MAX_HOLES as i64 {
+        return Err(format!("perforate2d: far more than {MAX_HOLES} holes; raise the pitch"));
+    }
+    let mut best: Vec<Vec<Pt2>> = Vec::new();
+    for (ox, oy) in [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)] {
+        let mut found = Vec::new();
+        for j in -ny..=ny {
+            for i in -nx..=nx {
+                let x = cx + (i as f64 + ox) * px + if j % 2 != 0 { shift } else { 0.0 };
+                let one = at(x, cy + (j as f64 + oy) * py);
+                if one.iter().all(|&p| point_in_region_2d(p, region)) && outline.iter().all(|l| {
+                    // An opening inside the hole counts as touching, the outline around it does not.
+                    !point_in_loop_2d(l[0], &one) && one.iter().map(|&p| min_dist_to_poly_boundary(p, l))
+                        .chain(l.iter().map(|&p| min_dist_to_poly_boundary(p, &one)))
+                        .all(|d| d >= margin - 1e-9 * px && d > 1e-6 * px)
+                }) {
+                    found.push(one);
+                }
+            }
+        }
+        if found.len() > best.len() {
+            best = found;
+        }
+    }
+    match best.len() {
+        0 => Err("perforate2d: no hole fits inside the outline; lower the margin or the hole size".into()),
+        n if n > MAX_HOLES => Err(format!("perforate2d: {n} holes, limit {MAX_HOLES}; raise the pitch or split the sheet")),
+        _ => Ok(best),
+    }
+}
+
 /// Clip an axis-aligned 2D grid of bars (width `width`, spaced by `du` along U and/or `dv`
 /// along V, anchored at `(0, 0)`) to an arbitrary multi-loop 2D region (with even-odd holes).
 ///

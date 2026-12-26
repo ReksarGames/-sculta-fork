@@ -205,7 +205,7 @@ impl<'a> GlbTextures<'a> {
         has_uvs: bool,
         has_uv2: bool,
     ) {
-        if let (Some(t), true) = (&mat.occlusion_tex, has_uv2) {
+        if let (Some(t), true) = (&mat.occlusion_tex, has_uv2 && !mat.occlusion_on_uv) {
             obj["occlusionTexture"] = serde_json::json!({ "index": self.index(t), "texCoord": 1 });
         }
         if !has_uvs {
@@ -214,6 +214,13 @@ impl<'a> GlbTextures<'a> {
         if let Some(t) = &mat.base_color_tex {
             obj["pbrMetallicRoughness"]["baseColorTexture"] =
                 serde_json::json!({ "index": self.index(t) });
+        }
+        if let Some(t) = &mat.orm_tex {
+            obj["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+                serde_json::json!({ "index": self.index(t) });
+        }
+        if let Some(t) = mat.occlusion_tex.as_ref().filter(|_| mat.occlusion_on_uv) {
+            obj["occlusionTexture"] = serde_json::json!({ "index": self.index(t) });
         }
         if let Some(t) = &mat.emissive_tex {
             obj["emissiveTexture"] = serde_json::json!({ "index": self.index(t) });
@@ -1915,24 +1922,17 @@ pub(crate) fn write_named_glb_bytes(
     let mats_json = if has_mats {
         // A material samples its images only if every primitive drawn with it has TEXCOORD_0.
         let mut gid_uvs: Vec<Option<bool>> = vec![None; mesh.materials.len()];
-        let mut gid_vcolor_blend: Vec<bool> = vec![false; mesh.materials.len()];
         for p in &prims {
             let e = &mut gid_uvs[p.gid];
             *e = Some(e.unwrap_or(true) && !p.uvs.is_empty());
-            if prim_has_translucent_vcolor(p) {
-                gid_vcolor_blend[p.gid] = true;
-            }
         }
         let mats: Vec<serde_json::Value> = mesh
             .materials
             .iter()
             .zip(&gid_uvs)
-            .zip(&gid_vcolor_blend)
-            .map(|((mat, uvs), &vcolor_blend)| {
+            .map(|(mat, uvs)| {
+                // Alpha of COLOR_0 is not opacity here: `bake_wear` keeps its mask there. An explicit material decides itself.
                 let mut obj = build_gltf_material(mat, &mut used_extensions);
-                if vcolor_blend && obj.get("alphaMode").is_none() {
-                    obj["alphaMode"] = serde_json::json!("BLEND");
-                }
                 textures.attach(&mut obj, mat, uvs.unwrap_or(false), false);
                 obj
             })
@@ -2386,9 +2386,6 @@ pub(crate) fn write_grouped_scene_glb(
             let material = if has_mats {
                 let mat = &mesh.materials[p.gid];
                 let mut obj = build_gltf_material(mat, &mut used_extensions);
-                if vcolor_blend && obj.get("alphaMode").is_none() {
-                    obj["alphaMode"] = serde_json::json!("BLEND");
-                }
                 textures.attach(&mut obj, mat, !p.uvs.is_empty(), !p.uv2.is_empty());
                 // Same factors but different alpha mode or images (or none) must stay separate materials.
                 let key = format!(

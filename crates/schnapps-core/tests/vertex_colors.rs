@@ -577,7 +577,7 @@ fn translucent_vcolor_emits_alpha_mode_blend_in_part_and_scene_glb() {
         Some("BLEND")
     );
 
-    // 2. Explicit opaque material + translucent vcolor: material must also get alphaMode = BLEND.
+    // 2. Explicit opaque material + vertex alpha (the `bake_wear` mask): the material stays opaque.
     let mut with_opaque_mat = make_box(1.0, 1.0, 1.0, 2);
     with_opaque_mat
         .materials
@@ -601,7 +601,7 @@ fn translucent_vcolor_emits_alpha_mode_blend_in_part_and_scene_glb() {
         .expect("material index") as usize;
     assert_eq!(
         doc_with_mat["materials"][mat_idx]["alphaMode"].as_str(),
-        Some("BLEND")
+        None
     );
 
     // 3. Opaque vcolor must NOT emit BLEND or synthesize a material.
@@ -617,8 +617,8 @@ fn translucent_vcolor_emits_alpha_mode_blend_in_part_and_scene_glb() {
     assert!(doc_opaque["meshes"][0]["primitives"][0]["material"].is_null());
     assert!(doc_opaque["materials"].is_null());
 
-    // 4. Multi-part scene GLB: translucent vcolor parts (with and without mat) get BLEND, while
-    //    an opaque part sharing the same white material stays OPAQUE (no alphaMode).
+    // 4. Multi-part scene GLB: a translucent vcolor part without a material gets BLEND,
+    //    parts with the white material stay OPAQUE (no alphaMode).
     let mut scene = Scene::new();
     let mut plain_white = make_box(1.0, 1.0, 1.0, 4);
     plain_white.materials.push(schnapps_core::mesh::Material {
@@ -653,7 +653,7 @@ fn translucent_vcolor_emits_alpha_mode_blend_in_part_and_scene_glb() {
     );
     assert_eq!(
         seen.get("mat_blend").and_then(|v| v.as_deref()),
-        Some("BLEND")
+        None
     );
     assert_eq!(seen.get("mat_opaque").and_then(|v| v.as_deref()), None);
 }

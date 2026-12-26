@@ -23,7 +23,12 @@ pub enum Align {
     Auto,
     Bbox,
     Calib,
+    /// Look for the camera near the view, angles and perspective, whose silhouette fits best.
+    Fit,
 }
+
+/// The `sheet` value that draws one tile per part or group instead of one per view.
+pub const PARTS_SHEET: &str = "parts";
 
 /// Reference sheets for `look`, read by the shared preview decoder (`render::png_decode`).
 pub mod png {
@@ -102,23 +107,23 @@ impl Default for LookOptions {
 pub const LOOK_KEYS: &[&str] = &[
     "view", "part", "isolate", "sheet", "zoom", "size", "ref", "ref_crop", "calib", "save_calib", "align", "compare", "thresh",
     "fill_holes", "ortho", "focus", "highlight", "wire", "labels", "grid", "refs", "no_ref", "textures", "no_tex", "outline",
-    "ao", "hide", "colliders", "cols", "tile", "anim", "time",
+    "ao", "bg", "hide", "colliders", "cols", "tile", "anim", "time",
 ];
 
 /// Default contact-sheet tile px (a 6-view sheet is 3x2 tiles = 960x640).
 pub const SHEET_TILE: usize = 320;
 
 /// Keys handed to [`RenderOptions::set`].
-const RENDER_KEYS: &[&str] = &["ortho", "focus", "highlight", "wire", "labels", "grid", "refs", "no_ref", "textures", "no_tex", "outline", "ao", "hide", "colliders", "cols"];
+const RENDER_KEYS: &[&str] = &["ortho", "focus", "highlight", "wire", "labels", "grid", "refs", "no_ref", "textures", "no_tex", "outline", "ao", "bg", "hide", "colliders", "cols"];
 
 /// One-line help shared by the CLI and the MCP schema.
 pub const LOOK_HELP: &str = "view: 34 (front-left 3/4)|front|back|left|right|top|iso|AZ,EL|sheet (several: ';'); \
-part: highlight + frame this part (isolate: draw it alone); sheet: contact-sheet tiles; zoom: no-ref framing; \
+part: highlight + frame this part (isolate: draw it alone); sheet: contact-sheet tiles, or `parts` for one tile per part or top group; zoom: no-ref framing; \
 size: panel/tile width px (64..1024); ref: reference PNG; ref_crop: X,Y,W,H per view (';'-separated); \
 calib: calibration JSON (default <ref>.calib.json); save_calib: store this call's transform per view; \
-align: auto|bbox|calib; compare: full|overlay; thresh: reference background distance (default 15); \
+align: auto|bbox|calib|fit (fit: a photo or perspective 3/4 picture, the camera is searched near the view); compare: full|overlay; thresh: reference background distance (default 15); \
 fill_holes: true|false; renderer: ortho, focus, highlight, wire, labels, grid, no_ref (hide refimage planes), no_tex, \
-outline, ao; hide: leave these parts out (A,B; * = any text); colliders: draw collider nodes too; cols: panels/tiles per row (default up to 3); \
+outline, ao, bg (white|grey|black|RRGGBB); hide: leave these parts out (A,B; * = any text); colliders: draw collider nodes too; cols: panels/tiles per row (default up to 3); \
  tile: sheet tile px (default min(size, 320)); anim, time: the pose of this anim() clip at this second (repeat both to pose one clip after another)";
 
 fn parse_bool(key: &str, v: &str) -> Result<bool, String> {
@@ -179,6 +184,7 @@ impl LookOptions {
                 self.sheet = match v.to_ascii_lowercase().as_str() {
                     "false" | "0" | "no" | "off" | "" => None,
                     "true" | "1" | "yes" | "on" => Some(DEFAULT_SHEET.to_string()),
+                    PARTS_SHEET => Some(PARTS_SHEET.to_string()),
                     _ => {
                         for t in sheet_tiles(v) {
                             parse_view(t)?;
@@ -218,7 +224,8 @@ impl LookOptions {
                     "auto" => Align::Auto,
                     "bbox" => Align::Bbox,
                     "calib" => Align::Calib,
-                    _ => return Err(format!("look: 'align' must be auto|bbox|calib, got '{value}'")),
+                    "fit" => Align::Fit,
+                    _ => return Err(format!("look: 'align' must be auto|bbox|calib|fit, got '{value}'")),
                 }
             }
             "compare" => {
@@ -268,25 +275,36 @@ pub struct LookOutput {
     pub misses: Vec<String>,
 }
 
-/// Orthographic view frame: model point p lands on pixel (ox + p·right·s, oy − p·up·s).
+/// View frame: model point p lands on pixel (ox + p·right·s, oy − p·up·s).
 #[derive(Clone, Copy)]
 struct View {
     right: Vec3,
     up: Vec3,
+    back: Vec3,
+    /// Perspective: the look-at point and the eye's distance from it. The scale holds at that point.
+    eye: Option<(Vec3, f64)>,
 }
 
 impl View {
     /// The look renderer's camera basis, so mask and shaded panel share one projection.
     fn new(az_deg: f64, el_deg: f64) -> Self {
-        let (right, up, _) = view_basis(az_deg, el_deg);
-        Self { right, up }
+        let (right, up, back) = view_basis(az_deg, el_deg);
+        Self { right, up, back, eye: None }
+    }
+
+    /// Place of `p` on the view plane, model units.
+    fn project(&self, p: Vec3) -> [f64; 2] {
+        let Some((c, dist)) = self.eye else { return [p.dot(self.right), p.dot(self.up)] };
+        let d = p - c;
+        let k = dist / (dist - d.dot(self.back)).max(1e-6 * dist);
+        [c.dot(self.right) + d.dot(self.right) * k, c.dot(self.up) + d.dot(self.up) * k]
     }
 
     /// (u_min, u_max, v_min, v_max) of the mesh on the view plane.
     fn extents(&self, mesh: &PolyMesh) -> [f64; 4] {
         let mut e = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
         for &p in &mesh.verts {
-            let (u, v) = (p.dot(self.right), p.dot(self.up));
+            let [u, v] = self.project(p);
             e = [e[0].min(u), e[1].max(u), e[2].min(v), e[3].max(v)];
         }
         e
@@ -324,7 +342,7 @@ fn fit_box(e: [f64; 4], b: [f64; 4]) -> Transform {
 /// Filled silhouette of the mesh (pixel centres inside a triangle).
 fn raster_mask(mesh: &PolyMesh, view: &View, w: usize, h: usize, t: Transform) -> Vec<bool> {
     let mut m = vec![false; w * h];
-    let pts: Vec<[f64; 2]> = mesh.verts.iter().map(|&p| [t.ox + p.dot(view.right) * t.s, t.oy - p.dot(view.up) * t.s]).collect();
+    let pts: Vec<[f64; 2]> = mesh.verts.iter().map(|&p| view.project(p)).map(|[u, v]| [t.ox + u * t.s, t.oy - v * t.s]).collect();
     for fi in 0..mesh.faces.len() {
         for tri in mesh.triangulate_face(fi) {
             let [a, b, c] = tri.map(|i| pts[i]);
@@ -389,7 +407,11 @@ pub fn reference_mask(img: &png::Rgba, thresh: f64, fill_holes: bool) -> Vec<boo
     if !fill_holes {
         return closed;
     }
-    // Background = what the border reaches through non-object pixels; anything enclosed is object.
+    fill_enclosed(&closed, w, h)
+}
+
+/// The mask with its holes filled: everything the border does not reach through empty pixels.
+fn fill_enclosed(closed: &[bool], w: usize, h: usize) -> Vec<bool> {
     let mut reached = vec![false; w * h];
     let mut stack: Vec<usize> = (0..w * h).filter(|&i| {
         let (x, y) = (i % w, i / w);
@@ -629,15 +651,69 @@ fn panel_options(o: &LookOptions, w: usize, h: usize) -> RenderOptions {
     r
 }
 
-/// Model panel from the look renderer. With `fixed`, the camera is orthographic with exactly
+/// The camera around (`az`, `el`) whose silhouette of `mesh` fits `rmask` (`w` wide) best: angles and
+/// how strong the perspective is (model radius over eye distance, 0 = orthographic).
+fn fit_view(mesh: &PolyMesh, az: f64, el: f64, rmask: &[bool], w: usize, fill_holes: bool) -> ([f64; 3], View) {
+    let h = rmask.len() / w;
+    let k = (160.0 / w.max(h) as f64).min(1.0);
+    let (sw, sh) = (((w as f64 * k) as usize).max(1), ((h as f64 * k) as usize).max(1));
+    let small = resize_mask(rmask, w, h, sw, sh);
+    let bb = mesh.aabb();
+    let r = mesh.verts.iter().map(|&p| (p - bb.center()).len()).fold(1e-9, f64::max);
+    let view = |[az, el, q]: [f64; 3]| View { eye: (q > 0.0).then(|| (bb.center(), r / q)), ..View::new(az, el) };
+    let score = |c: [f64; 3]| {
+        let v = view(c);
+        let Some(b) = mask_bbox(&small, sw) else { return 0.0 };
+        let m = raster_mask(mesh, &v, sw, sh, fit_box(v.extents(mesh), b));
+        iou(&if fill_holes { fill_enclosed(&m, sw, sh) } else { m }, &small)
+    };
+    let mut best = ([az, el, 0.0], score([az, el, 0.0]));
+    let try_at = |c: [f64; 3], best: &mut ([f64; 3], f64)| {
+        let c = [c[0], c[1].clamp(-89.0, 89.0), c[2].clamp(0.0, 0.8)];
+        let s = score(c);
+        if s > best.1 + 1e-6 {
+            *best = (c, s);
+            return true;
+        }
+        false
+    };
+    for da in [-30.0, -15.0, 0.0, 15.0, 30.0] {
+        for de in [-15.0, 0.0, 15.0] {
+            for q in [0.0, 0.3] {
+                try_at([az + da, el + de, q], &mut best);
+            }
+        }
+    }
+    let mut step = 1.0;
+    while step > 0.03 {
+        let mut better = false;
+        for d in [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 0.15], [8.0, 0.0, 0.15], [0.0, 8.0, 0.15], [8.0, 8.0, 0.0]] {
+            for sign in [step, -step] {
+                let c = best.0;
+                better |= try_at([c[0] + d[0] * sign, c[1] + d[1] * sign, c[2] + d[2] * sign], &mut best);
+            }
+        }
+        if !better {
+            step *= 0.5;
+        }
+    }
+    (best.0, view(best.0))
+}
+
+/// Model panel from the look renderer. With `fixed`, the camera has exactly
 /// that model-to-pixel transform (the projection `raster_mask` uses); else it frames itself.
 fn shaded(scene: &Scene, o: &LookOptions, v: &str, w: usize, h: usize, fixed: Option<(&View, Transform)>, notes: &mut Vec<String>) -> Result<Canvas, String> {
     let mut r = panel_options(o, w, h);
     r.set_view(v)?;
     match fixed {
         Some((view, t)) => {
-            r.ortho = Some(true);
+            r.ortho = Some(view.eye.is_none());
             r.target = Some(view.look_at(w, h, t));
+            if let Some((c, dist)) = view.eye {
+                r.target = Some(c.to_array());
+                r.distance = Some(dist);
+                r.center_px = Some([t.ox + c.dot(view.right) * t.s, t.oy - c.dot(view.up) * t.s]);
+            }
             r.px_per_unit = Some(t.s);
             r.focus.clear();
         }
@@ -760,9 +836,8 @@ pub fn look(scene: &Scene, o: &LookOptions) -> Result<LookOutput, String> {
     Ok(out)
 }
 
-/// `caption` goes after the view name above each panel.
-fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutput, String> {
-    // The renderer's parts (minus `hide` and colliders; turned Z-up in a Y-up scene), so the IoU mask matches.
+/// The renderer's parts (minus `hide` and colliders; turned Z-up in a Y-up scene), so the IoU mask matches.
+fn seen_mesh(scene: &Scene, o: &LookOptions) -> Result<PolyMesh, String> {
     let mut mesh: Option<PolyMesh> = None;
     for (n, m) in scene.view_parts(&o.render, o.part.as_deref()).map_err(|e| e.to_string())? {
         if o.part.as_deref().is_none_or(|p| p == n) {
@@ -783,15 +858,70 @@ fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutpu
     if mesh.faces.is_empty() {
         return Err("look: nothing to render (empty mesh)".into());
     }
-    let y_up = scene.export_settings.y_up;
-    let authored = if y_up {
-        let mut m = mesh.clone();
-        m.verts.iter_mut().for_each(|v| *v = crate::math::Vec3::new(v.x, v.z, -v.y));
-        m
-    } else {
-        mesh.clone()
+    Ok(mesh)
+}
+
+/// `mesh` of the renderer back in the script's axes.
+fn authored(scene: &Scene, mesh: &PolyMesh) -> PolyMesh {
+    let mut m = mesh.clone();
+    if scene.export_settings.y_up {
+        m.verts.iter_mut().for_each(|v| *v = Vec3::new(v.x, v.z, -v.y));
+    }
+    m
+}
+
+/// One model of [`look_tiles`]: `scene` without the parts `hide`.
+pub struct Tile<'a> {
+    pub label: String,
+    pub scene: &'a Scene,
+    pub hide: Vec<String>,
+}
+
+/// Several models in one picture, each framed on its own: a tile per model and view.
+pub fn look_tiles(tiles: &[Tile], o: &LookOptions) -> Result<LookOutput, String> {
+    if o.reference.is_some() || o.anim.is_some() || o.part.is_some() || o.sheet.as_deref().is_some_and(|s| s != PARTS_SHEET) {
+        return Err("look: several models in one picture do not go with 'ref', 'anim', 'part' or a sheet of views; give the views with 'view'".into());
+    }
+    let size = o.tile.unwrap_or(o.size.min(SHEET_TILE));
+    let (mut lines, mut notes, mut panels) = (Vec::new(), Vec::new(), Vec::new());
+    for t in tiles {
+        let mut one = o.clone();
+        one.render.hide.extend(t.hide.iter().cloned());
+        let mesh = authored(t.scene, &seen_mesh(t.scene, &one).map_err(|e| format!("{}: {e}", t.label))?);
+        let s = mesh.aabb().size();
+        lines.push(format!("{}: {:.4} x {:.4} x {:.4} {}, tris {}", t.label, s.x, s.y, s.z, t.scene.unit, tri_count(&mesh)));
+        for v in &o.views {
+            let label = if o.views.len() > 1 { format!("{} {v}", t.label) } else { t.label.clone() };
+            panels.push((label, shaded(t.scene, &one, v, size, size, None, &mut notes)?));
+        }
+    }
+    let cols = match o.views.len() {
+        1 => o.render.sheet_cols(panels.len()),
+        n => o.render.cols.unwrap_or(n),
     };
-    let mut lines = vec![summary(scene, &authored, o.part.as_deref())];
+    let rows: Vec<Canvas> = panels.chunks(cols.max(1)).map(compose_row).collect();
+    lines.extend(notes.iter().map(|n| format!("note: {n}")));
+    Ok(LookOutput { png: stack_rows(&rows).png(), text: lines.join("\n"), ious: Vec::new(), misses: Vec::new() })
+}
+
+/// `caption` goes after the view name above each panel.
+fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutput, String> {
+    if o.sheet.as_deref() == Some(PARTS_SHEET) {
+        let names: Vec<String> = scene.view_parts(&o.render, None).map_err(|e| e.to_string())?.into_iter().map(|(n, _)| n).collect();
+        let model = |n: &str| scene.part_group(n).and_then(|g| g.split('/').next()).unwrap_or(n).to_string();
+        let mut tiles: Vec<Tile> = Vec::new();
+        for n in &names {
+            let label = model(n);
+            if !tiles.iter().any(|t| t.label == label) {
+                let hide = names.iter().filter(|m| model(m) != label).cloned().collect();
+                tiles.push(Tile { label, scene, hide });
+            }
+        }
+        return look_tiles(&tiles, o);
+    }
+    let mesh = seen_mesh(scene, o)?;
+    let y_up = scene.export_settings.y_up;
+    let mut lines = vec![summary(scene, &authored(scene, &mesh), o.part.as_deref())];
     if y_up {
         lines.push("axes: y_up (bbox in script coordinates, +Y up, front +Z)".into());
     }
@@ -836,6 +966,9 @@ fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutpu
         return Err("look: a contact sheet cannot be compared with 'ref'; give orthographic views instead".into());
     }
 
+    if o.save_calib && o.align == Align::Fit {
+        return Err("look: a found camera is not stored; leave out save_calib with align=fit".into());
+    }
     let img = png::decode(&std::fs::read(ref_path).map_err(|e| format!("look: read {}: {e}", ref_path.display()))?)
         .map_err(|e| format!("look: {}: {e}", ref_path.display()))?;
     if !o.crops.is_empty() && o.crops.len() != o.views.len() {
@@ -850,10 +983,11 @@ fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutpu
         }
         None => json!({ "views": {} }),
     };
+    let mut fitted: Vec<(&String, f64)> = Vec::new();
     for (i, v) in o.views.iter().enumerate() {
         let (az, el) = view_angles(v)?;
-        let view = View::new(az, el);
-        let stored = if o.align == Align::Bbox { None } else { calib_entry(&calib, v) };
+        let mut view = View::new(az, el);
+        let stored = if matches!(o.align, Align::Bbox | Align::Fit) { None } else { calib_entry(&calib, v) };
         let given = o.crops.get(i).copied();
         let use_calib = match (o.align, stored) {
             (Align::Calib, None) => return Err(format!("look: no calibration for view '{v}' in the calibration file")),
@@ -865,6 +999,15 @@ fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutpu
         let refc = crop_image(&img, crop)?;
         let rmask = reference_mask(&refc, o.thresh, o.fill_holes);
         let rbox = mask_bbox(&rmask, refc.w).ok_or_else(|| format!("look: reference crop for '{v}' has no object pixels (raise contrast or lower thresh)"))?;
+        let opaque = refc.px.iter().all(|p| p[3] >= 250);
+        let (mut found, mut from) = (String::new(), v.clone());
+        if o.align == Align::Fit {
+            let ([az, el, q], v) = fit_view(&mesh, az, el, &rmask, refc.w, o.fill_holes && opaque);
+            view = v;
+            from = format!("{az},{el}");
+            found = format!(" | camera found: az {az:.1} el {el:.1}, ");
+            found += &if q > 0.0 { format!("perspective, eye {:.1} model radii away", 1.0 / q) } else { "orthographic".into() };
+        }
         let t = match stored.filter(|_| use_calib) {
             Some((_, t)) => t,
             None => fit_box(view.extents(&mesh), rbox),
@@ -876,16 +1019,25 @@ fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutpu
         let k = (o.size as f64 / refc.w as f64).min(2048.0 / refc.h as f64);
         let (w, h) = (((refc.w as f64 * k).round() as usize).max(1), ((refc.h as f64 * k).round() as usize).max(1));
         let td = t.scaled(k);
-        let mmask = raster_mask(&mesh, &view, w, h, td);
+        let mut mmask = raster_mask(&mesh, &view, w, h, td);
+        // Holes were filled in an opaque reference: fill them in the model too, or every real
+        // opening reads as missing.
+        if o.fill_holes && opaque {
+            mmask = fill_enclosed(&mmask, w, h);
+        }
         let rmask_d = resize_mask(&rmask, refc.w, refc.h, w, h);
         let score = iou(&mmask, &rmask_d);
         let union = mmask.iter().zip(&rmask_d).filter(|(a, b)| **a || **b).count().max(1) as f64;
         let missing = rmask_d.iter().zip(&mmask).filter(|(r, m)| **r && !**m).count() as f64 / union * 100.0;
         let extra = mmask.iter().zip(&rmask_d).filter(|(m, r)| **m && !**r).count() as f64 / union * 100.0;
-        let how = if use_calib { "calib" } else { "bbox" };
+        let how = match o.align {
+            Align::Fit => "camera",
+            _ if use_calib => "calib",
+            _ => "bbox",
+        };
         misses.push(miss_regions(&mmask, &rmask_d, w, &view, y_up));
         if !o.text_only {
-            let model_img = shaded(scene, o, v, w, h, Some((&view, td)), &mut notes)?;
+            let model_img = shaded(scene, o, &from, w, h, Some((&view, td)), &mut notes)?;
             let ref_disp = resize(&refc, w, h);
             let ov = overlay(&model_img, &mmask, &rmask_d, &reference_edges(&ref_disp, &rmask_d));
             let ov_label = format!("overlay IoU {score:.3}");
@@ -897,10 +1049,23 @@ fn look_still(scene: &Scene, o: &LookOptions, caption: &str) -> Result<LookOutpu
             rows.push(compose_row(&panels));
         }
         lines.push(format!(
-            "{v}: IoU {score:.3} | align {how}, {:.4} px/{}, origin px {:.1},{:.1} | crop {},{},{},{} | red missing {missing:.1}% blue extra {extra:.1}% of union",
+            "{v}: IoU {score:.3} | align {how}, {:.4} px/{}, origin px {:.1},{:.1} | crop {},{},{},{} | red missing {missing:.1}% blue extra {extra:.1}% of union{found}",
             t.s, scene.unit, t.ox, t.oy, crop[0], crop[1], crop[2], crop[3]
         ));
         ious.push((v.clone(), score));
+        if !use_calib && o.align != Align::Fit {
+            fitted.push((v, t.s));
+        }
+    }
+    let by_scale = |a: &&(&String, f64), b: &&(&String, f64)| a.1.total_cmp(&b.1);
+    if let (Some(lo), Some(hi)) = (fitted.iter().min_by(by_scale), fitted.iter().max_by(by_scale)) {
+        if hi.1 > lo.1 * 1.05 {
+            notes.push(format!(
+                "bbox fit scales each view on its own: {} at {:.4} px/{u}, {} at {:.4}; if the reference draws them at one scale, \
+the model's proportions are off by {:.0}% although each IoU may look fine",
+                lo.0, lo.1, hi.0, hi.1, (hi.1 / lo.1 - 1.0) * 100.0, u = scene.unit
+            ));
+        }
     }
     if o.save_calib {
         let p = calib_path.ok_or("look: no calibration path")?;
@@ -1143,6 +1308,110 @@ mod tests {
         let out2 = look(&scene, &o2).unwrap();
         assert!(out2.text.contains("align calib"), "{}", out2.text);
         assert!((out2.ious[0].1 - out.ious[0].1).abs() < 1e-9);
+
+        // A frame against a reference of a frame: the opening is not missing material. The right
+        // view of the same sheet is drawn wider than the model is deep: the fit hides it, the note tells.
+        let frame = crate::boolean::boolean_op(
+            &crate::primitives::make_box(1.0, 1.0, 1.0, 1),
+            &crate::primitives::make_box(0.5, 2.0, 0.5, 2),
+            crate::boolean::BoolOp::Difference,
+            None,
+            3,
+        )
+        .unwrap();
+        let mut scene = Scene::new();
+        scene.set_part("frame", frame).unwrap();
+        let sheet = rgba(300, 120, |x, y| {
+            let hole = (35..85).contains(&x) && (35..85).contains(&y);
+            let front = (10..110).contains(&x) && (10..110).contains(&y) && !hole;
+            let right = (160..220).contains(&x) && (20..80).contains(&y);
+            if front || right { [240, 240, 240, 255] } else { [70, 70, 70, 255] }
+        });
+        let rgb: Vec<u8> = sheet.px.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        std::fs::write(&ref_path, crate::render::encode_png_rgb(300, 120, rgb)).unwrap();
+        let mut o = LookOptions::default();
+        o.set("view", "front;right").unwrap();
+        o.set("ref", ref_path.to_str().unwrap()).unwrap();
+        o.set("ref_crop", "0,0,120,120;140,0,100,100").unwrap();
+        o.set("align", "bbox").unwrap();
+        let out = look(&scene, &o).unwrap();
+        assert!(out.ious[0].1 > 0.95, "{}", out.text);
+        assert!(out.text.contains("note: bbox fit scales each view on its own: right at 60"), "{}", out.text);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn fit_finds_the_camera_of_a_perspective_picture() {
+        let mut m = crate::primitives::make_box(2.0, 1.0, 0.6, 1);
+        let mut top = crate::primitives::make_box(0.5, 0.5, 0.8, 1);
+        top.verts.iter_mut().for_each(|p| *p = *p + Vec3::new(0.6, 0.0, 0.7));
+        m.append_mesh(&top);
+        let c = m.aabb().center();
+        let shot = View { eye: Some((c, 3.0)), ..View::new(-48.0, 27.0) };
+        let (w, h) = (240, 200);
+        let photo = raster_mask(&m, &shot, w, h, fit_box(shot.extents(&m), [20.0, 20.0, 220.0, 180.0]));
+        let px = |v: &View| iou(&raster_mask(&m, v, w, h, fit_box(v.extents(&m), mask_bbox(&photo, w).unwrap())), &photo);
+        assert!(px(&View::new(-35.0, 20.0)) < 0.9, "the plain view does not fit");
+        let ([az, el, q], v) = fit_view(&m, -35.0, 20.0, &photo, w, true);
+        assert!(px(&v) > 0.97, "az {az} el {el} q {q}: {}", px(&v));
+        assert!((az + 48.0).abs() < 4.0 && (el - 27.0).abs() < 4.0 && q > 0.15, "az {az} el {el} q {q}");
+        // Through `look`: the model panel shows the found camera, not the view that was asked for.
+        let mut scene = Scene::new();
+        scene.set_part("a", m).unwrap();
+        let file = std::env::temp_dir().join(format!("schnapps-look-fit-{}.png", std::process::id()));
+        let rgb = photo.iter().flat_map(|&on| [if on { 240 } else { 40 }; 3]).collect();
+        std::fs::write(&file, crate::render::encode_png_rgb(w, h, rgb)).unwrap();
+        let mut o = LookOptions::default();
+        for (k, val) in [("ref", file.to_str().unwrap()), ("align", "fit"), ("size", "240"), ("bg", "white"), ("outline", "false"), ("ao", "false")] {
+            o.set(k, val).unwrap();
+        }
+        o.render.scale_bar = false;
+        let out = look(&scene, &o).unwrap();
+        std::fs::remove_file(&file).ok();
+        assert!(out.ious[0].1 > 0.97 && out.text.contains("camera found: az -4"), "{}", out.text);
+        let img = png::decode(&out.png).unwrap();
+        let panel: Vec<bool> = (0..w * h).map(|i| img.px[(i / w + HEADER) * img.w + w + GAP + i % w][..3].iter().any(|&c| c < 250)).collect();
+        assert!(iou(&panel, &photo) > 0.95, "{}", iou(&panel, &photo));
+    }
+
+    #[test]
+    fn the_shaded_panel_shares_the_found_camera() {
+        // The mask and the renderer must put a corner on the same pixel, off centre and in perspective.
+        let mut scene = Scene::new();
+        let m = crate::primitives::make_box(1.0, 1.0, 1.0, 1);
+        scene.set_part("a", m.clone()).unwrap();
+        let v = View { eye: Some((m.aabb().center(), 3.0)), ..View::new(-30.0, 20.0) };
+        let t = Transform { s: 60.0, ox: 90.0, oy: 70.0 };
+        let mut o = LookOptions::default();
+        for (k, val) in [("bg", "white"), ("outline", "false"), ("ao", "false")] {
+            o.set(k, val).unwrap();
+        }
+        o.render.scale_bar = false;
+        let img = shaded(&scene, &o, "-30,20", 200, 160, Some((&v, t)), &mut Vec::new()).unwrap();
+        let drawn: Vec<bool> = img.rgb.chunks(3).map(|p| p.iter().any(|&c| c < 250)).collect();
+        assert!(iou(&drawn, &raster_mask(&m, &v, 200, 160, t)) > 0.97);
+    }
+
+    #[test]
+    fn one_tile_per_model() {
+        let mut scene = Scene::new();
+        for n in ["a", "b", "c"] {
+            scene.set_part(n, crate::primitives::make_box(1.0, 1.0, 1.0, 1)).unwrap();
+        }
+        scene.set_part_group("b", "pair").unwrap();
+        scene.set_part_group("c", "pair/deep").unwrap();
+        let mut o = LookOptions::default();
+        o.set("sheet", "parts").unwrap();
+        o.set("tile", "64").unwrap();
+        let out = look(&scene, &o).unwrap();
+        assert_eq!(out.text.lines().map(|l| l.split(':').next().unwrap()).collect::<Vec<_>>(), ["a", "pair"], "{}", out.text);
+        assert_eq!(png::decode(&out.png).unwrap().w, 2 * 64 + GAP);
+        let tile = |label: &str| Tile { label: label.into(), scene: &scene, hide: Vec::new() };
+        o.set("view", "34;left").unwrap();
+        let out = look_tiles(&[tile("x"), tile("y"), tile("z")], &o).unwrap();
+        let img = png::decode(&out.png).unwrap();
+        assert_eq!((img.w, img.h), (2 * 64 + GAP, 3 * (64 + HEADER) + 2 * GAP));
+        o.set("part", "a").unwrap();
+        assert!(look(&scene, &o).is_err());
     }
 }

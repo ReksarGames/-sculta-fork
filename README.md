@@ -173,8 +173,8 @@ Each call adds a node with the suffix Godot's importer reads (`-colonly`, `-conv
 | Modelling | weighted `bevel([(edges, w)])`, `nudge` (soft vertex move with falloff), `join` (glue without a boolean, fuses touching shells), `conform` (shrinkwrap), `lattice` without inflation, oriented `sweep(up=, frame="rmf"\|"up", roll=)`, `tube(smooth=)`, `arc_tube`, `arc()`, `extrude2d(plane=)`, `rot/scale about=` |
 | Organic | `blob()` SDF growth, `noise()` |
 | Selection | box / `facing` / `"mat:NAME"` face and edge selectors with list intersection |
-| Animation | `anim("open") \| turn(...) \| slide(...) \| mark(...)`: rigid parts move in the exported GLB, also linked ones (`follow`, `aim`); `look --anim open --video open.mp4` films a clip; `check` names parts that collide on the way. [Details](docs/ANIMATION.md) |
-| Game export | `collider()` → Godot `-colonly` / `-convcolonly` nodes, mesh `parent()`, pivots kept on `load(parts=true)`, `rename()` |
+| Animation | `anim("open") \| turn(...) \| slide(...) \| mark(...)`: rigid parts move in the exported GLB, also linked ones (`follow`, `aim`), and cables and springs bend between them (`flex`); `look --anim open --video open.mp4` films a clip; `check` names parts that collide on the way. [Details](docs/ANIMATION.md) |
+| Game export | `collider()` → Godot `-colonly` / `-convcolonly` nodes, mesh `parent()`, `empty()` nodes, pivots kept on `load(parts=true)`, `rename()` |
 | Language | `axes("y_up")`, slices `xs[a:b:c]`, nested comprehensions, postfix indexing, conditional and boolean expressions, `deg`, bare `x/y/z` axis literals, script-relative paths |
 | Lint & budget | floating shells and overlaps located (`SEATED` for shallow ones), `--budget` triangle table, `--seat-tolerance` |
 
@@ -219,8 +219,8 @@ It has six tools: `eval`, `inspect`, `tx`, `export`, `look` and `check`. An agen
 
 ## Not there yet
 
-- **Skinned bodies.** Skeletons, skin weights and morph targets are not written, and import drops them. Characters still need another tool. [Plan](docs/ANIMATION.md#stage-2-skinned-hands-and-bodies).
-- **Parts that bend.** A clip moves whole parts. A cable or a spring is a chain of rigid links for now.
+- **Skinned bodies.** Skeletons and skin weights of characters are not written, and import drops them. Characters still need another tool. A rigged hand that grips an item has a [helper script](docs/ANIMATION.md#stage-2-a-hand-that-grips-an-item), tried on one hand so far.
+- **Free cables.** `flex()` bends a cable, a hose or a spring between two ends. It has no weight and no contact, and cannot be held in the middle.
 - **Marks inside Godot.** Godot's importer ignores them. Read them from the JSON of the file.
 - **Packages.** No prebuilt binaries and no npm package.
 

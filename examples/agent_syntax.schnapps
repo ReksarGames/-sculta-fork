@@ -1,0 +1,20 @@
+# Forms added for modelling agents: materials on their own lines, operators at the end of a line,
+# rings, elbows, tapered tubes, parts on a slope, empty nodes, a bake that leaves glass alone.
+mat("Steel", color=(0.55,0.57,0.6), metallic=0.8, roughness=0.4)
+mat("Paint", color=(0.25,0.32,0.2), roughness=0.7)
+mat("Glass", color=(0.7,0.85,0.9), alpha=0.35, roughness=0.1)
+
+Body = box(0.6,0.4,0.3, z0=0) |
+  cut(box(0.7,0.4,0.4, at=(0,-0.2,0.4), rot=(45,0,0))) |
+  bevel(sharp, 0.006) |
+  mat("Paint")
+
+# The sloped front looks along (0,-1,1): rot(to=) stands a part on it.
+_place = (0,-0.155,0.2)
+inst(cyl(0.012,0.02,6) | rot(to=(0,-1,1)) | mat("Steel"), at=[(x,_place[1],_place[2]) for x in [-0.2,0.2]], name="Bolts")
+Gasket = revolve([(0.05,0),(0.06,0),(0.06,0.01),(0.05,0.01)], 32, axis=y, closed=true) | move(0.15,0.2,0.15) | mat("Steel")
+Hose = tube([(0.15,0.2,0.15),(0.15,0.35,0.15),(0.15,0.35,0.4)], r=[0.03,0.03,0.02], bend=0.06) | mat("Steel")
+Lens = sphere(0.04,24) | move(0,0,0.34) | mat("Glass")
+
+empty("ScreenAnchor", at=_place, rot=(45,0,0), parent="Body")
+bake_ao(dist=0.2, skip=["Lens"])

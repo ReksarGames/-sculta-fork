@@ -4,7 +4,7 @@ use schnapps_core::instancing::{GlbSceneOptions, Trs};
 use schnapps_core::look::{look, look_video, LookOptions};
 use schnapps_core::math::{Aabb, Vec3};
 use schnapps_core::primitives::make_box;
-use schnapps_core::{Animation, Ease, Motion, Pivot, Scene, Track, Unit};
+use schnapps_core::{Animation, Ease, Flex, Motion, Pivot, Scene, Track, Unit};
 use serde_json::Value;
 
 struct Glb {
@@ -21,7 +21,7 @@ impl Glb {
     fn floats(&self, accessor: &Value) -> Vec<Vec<f64>> {
         let a = &self.json["accessors"][accessor.as_u64().unwrap() as usize];
         assert_eq!(a["componentType"], 5126);
-        let n = match a["type"].as_str().unwrap() { "SCALAR" => 1, "VEC3" => 3, _ => 4 };
+        let n = match a["type"].as_str().unwrap() { "SCALAR" => 1, "VEC3" => 3, "MAT4" => 16, _ => 4 };
         let v = &self.json["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
         let (off, count) = (v["byteOffset"].as_u64().unwrap() as usize, a["count"].as_u64().unwrap() as usize);
         assert_eq!((off % 4, v["byteLength"].as_u64().unwrap() as usize), (0, count * n * 4));
@@ -73,19 +73,52 @@ impl Glb {
 
     /// Bounds of a part's vertices in the file's world space at `t`.
     fn bounds(&self, name: &str, clip: usize, t: f64) -> Aabb {
-        let nodes = self.json["nodes"].as_array().unwrap();
-        let (own, mut bb) = (self.node(name), Aabb::empty());
-        for prim in self.json["meshes"][nodes[own]["mesh"].as_u64().unwrap() as usize]["primitives"].as_array().unwrap() {
-            for v in self.floats(&prim["attributes"]["POSITION"]) {
-                let (mut p, mut at) = (Vec3::new(v[0], v[1], v[2]), Some(own));
-                while let Some(i) = at {
-                    p = self.local(i, clip, t).apply_point(p);
-                    at = nodes.iter().position(|n| n["children"].as_array().is_some_and(|c| c.iter().any(|c| c == i)));
-                }
-                bb.include(p);
-            }
-        }
+        let mut bb = Aabb::empty();
+        self.points(name, clip, t).into_iter().for_each(|p| bb.include(p));
         bb
+    }
+
+    /// A part's vertices in the file's world space at `t`.
+    fn points(&self, name: &str, clip: usize, t: f64) -> Vec<Vec3> {
+        let nodes = self.json["nodes"].as_array().unwrap();
+        // The transforms of a node and of everything above it.
+        let chain = |node: usize| {
+            let (mut out, mut at) = (Vec::new(), Some(node));
+            while let Some(i) = at {
+                out.push(self.local(i, clip, t));
+                at = nodes.iter().position(|n| n["children"].as_array().is_some_and(|c| c.iter().any(|c| c == i)));
+            }
+            out
+        };
+        let place = |chain: &[Trs], p: Vec3| chain.iter().fold(p, |p, t| t.apply_point(p));
+        let own = self.node(name);
+        let prims = self.json["meshes"][nodes[own]["mesh"].as_u64().unwrap() as usize]["primitives"].as_array().unwrap();
+        let positions = |prim: &Value| self.floats(&prim["attributes"]["POSITION"]).into_iter().map(|v| Vec3::new(v[0], v[1], v[2]));
+        let Some(skin) = nodes[own]["skin"].as_u64().map(|i| &self.json["skins"][i as usize]) else {
+            let own = chain(own);
+            return prims.iter().flat_map(positions).map(|p| place(&own, p)).collect();
+        };
+        // glTF: a skinned mesh goes with its joints, not with its own node.
+        let joints: Vec<Vec<Trs>> = skin["joints"].as_array().unwrap().iter().map(|j| chain(j.as_u64().unwrap() as usize)).collect();
+        let binds = self.floats(&skin["inverseBindMatrices"]);
+        assert_eq!(binds.len(), joints.len());
+        let mut out = Vec::new();
+        for prim in prims {
+            let a = &self.json["accessors"][prim["attributes"]["JOINTS_0"].as_u64().unwrap() as usize];
+            assert_eq!((&a["componentType"], &a["type"]), (&Value::from(5121), &Value::from("VEC4")));
+            let start = self.json["bufferViews"][a["bufferView"].as_u64().unwrap() as usize]["byteOffset"].as_u64().unwrap() as usize;
+            let weights = self.floats(&prim["attributes"]["WEIGHTS_0"]);
+            for (v, (p, w)) in positions(prim).zip(&weights).enumerate() {
+                assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-6);
+                out.push((0..4).filter(|&k| w[k] > 0.0).fold(Vec3::ZERO, |sum, k| {
+                    let (j, m) = (self.bin[start + v * 4 + k] as usize, |r: usize| &binds[self.bin[start + v * 4 + k] as usize][r..]);
+                    let bound = Vec3::new(m(0)[0], m(1)[0], m(2)[0]) * p.x + Vec3::new(m(4)[0], m(5)[0], m(6)[0]) * p.y + Vec3::new(m(8)[0], m(9)[0], m(10)[0]) * p.z + Vec3::new(m(12)[0], m(13)[0], m(14)[0]);
+                    sum + place(&joints[j], bound) * w[k]
+                }));
+            }
+            assert_eq!(weights.len(), a["count"].as_u64().unwrap() as usize);
+        }
+        out
     }
 }
 
@@ -535,6 +568,169 @@ fn easing_is_baked_and_ends_exactly() {
     for (at, want) in [(0.5, 22.5), (1.0, 90.0), (1.5, 67.5), (2.0, 60.0), (2.5, 75.0)] {
         assert!((t.value(at) - want).abs() < 1e-9, "{at} s: {} != {want}", t.value(at));
     }
+}
+
+#[test]
+fn swinging_eases_end_on_their_keys() {
+    let track = |ease: Ease, keys: &[(f64, f64)]| Track::new("Lid".into(), Motion::Turn(Vec3::X), &eased(keys, ease)).unwrap();
+    let most = |t: &Track| (0..=1000).map(|i| t.value(i as f64 / 1000.0)).fold(0.0, f64::max);
+    let over = track(Ease::Overshoot, &[(0.0, 0.0), (1.0, 100.0)]);
+    assert_eq!((over.value(0.0), over.value(1.0)), (0.0, 100.0));
+    assert!((most(&over) - 110.0).abs() < 0.1, "{}", most(&over));
+    // Settling swings to both sides, less every time.
+    let settle = track(Ease::Settle, &[(0.0, 0.0), (1.0, 100.0)]);
+    assert_eq!((settle.value(0.0), settle.value(1.0)), (0.0, 100.0));
+    let at = |from: usize, to: usize| (from..to).map(|i| settle.value(i as f64 / 1000.0) - 100.0).fold((0.0_f64, 0.0_f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let (first, second, third) = (at(120, 330).1, -at(334, 555).0, at(556, 777).1);
+    assert!(first > 20.0 && first < 25.0 && second > 3.0 && third > 0.3 && first > second && second > third, "{first} {second} {third}");
+    // A shake needs no way of its own: its size comes from the whole track.
+    let shake = track(Ease::Shake, &[(0.0, 0.0), (0.5, 100.0), (1.0, 100.0)]);
+    let off = (510..1000).map(|i| (shake.value(i as f64 / 1000.0) - 100.0).abs()).fold(0.0, f64::max);
+    assert!(off > 2.5 && off <= 4.0 && shake.value(0.5) == 100.0 && shake.value(1.0) == 100.0, "{off}");
+    let still = Track::new("Lid".into(), Motion::Turn(Vec3::X), &eased(&[(0.0, 5.0), (1.0, 5.0)], Ease::Shake)).unwrap_err();
+    assert!(still.contains("all its keys have one value"), "{still}");
+    // Fast turns still get keys that no player turns the wrong way round.
+    let mut s = chest();
+    for ease in [Ease::Overshoot, Ease::Settle, Ease::Shake] {
+        s.set_animation(Animation { name: "a".into(), tracks: vec![turn("Lid", Vec3::X, &[(0.0, 0.0), (0.2, 720.0)], ease)], ..Default::default() }).unwrap();
+        assert_plays(&s, 0, &[0.0, 0.2], &["Lid", "Knob"], true);
+    }
+}
+
+/// A chest with a slack cable from its side to the edge of the lid.
+fn wired_chest() -> Scene {
+    let mut s = chest();
+    let path = [[1.0, 0.0, 0.3], [1.2, 0.0, 0.3], [1.5, -0.1, 0.5], [1.5, -0.2, 0.9], [1.2, -0.3, 1.05], [1.0, -0.3, 1.05]].map(Vec3::from_array);
+    let path = schnapps_core::primitives::catmull_rom_path(&path, 6, false);
+    s.set_part("Cable", schnapps_core::primitives::make_tube(&path, 0.03, 8, false, 1).unwrap()).unwrap();
+    assert_eq!(s.set_flex("Cable", tied("Body", "Lid", None)).unwrap(), None);
+    s
+}
+
+fn tied(a: &str, b: &str, axis: Option<Vec3>) -> Flex {
+    Flex { ends: [a.into(), b.into()], axis }
+}
+
+#[test]
+fn a_cable_bends_in_the_file_as_in_the_preview() {
+    for (parent, y_up, yup, unit) in [("", false, true, Unit::Meter), ("Body", false, true, Unit::Centimeter), ("Lid", false, false, Unit::Meter), ("Knob", true, true, Unit::Meter)] {
+        let mut s = wired_chest();
+        s.unit = unit;
+        s.export_settings.y_up = y_up;
+        if !parent.is_empty() {
+            s.set_part_parent("Cable", parent).unwrap();
+        }
+        let mut pivoted = (**s.get_part("Cable").unwrap()).clone();
+        pivoted.pivot = Some(Pivot::Center);
+        s.set_part("Cable", pivoted).unwrap();
+        s.set_animation(Animation {
+            name: "open".into(),
+            tracks: vec![turn("Lid", -Vec3::X, &[(0.0, 0.0), (1.0, 100.0)], Ease::InOut), slide("Body", Vec3::Y, &[(0.0, 0.0), (1.0, 0.5)])],
+            ..Default::default()
+        }).unwrap();
+        let bytes = s.export_scene_glb_bytes(yup).unwrap();
+        let glb = Glb::read(&bytes);
+        assert_eq!(glb.json["buffers"][0]["byteLength"], glb.bin.len());
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize, bytes.len());
+        let world = |p: Vec3| if yup && !y_up { Vec3::new(p.x, p.z, -p.y) } else { p } * unit.meters_per_unit();
+        for t in [0.0, 0.21, 0.5, 0.83, 1.0] {
+            let posed = s.posed("open", t).unwrap();
+            let want: Vec<Vec3> = posed.get_part("Cable").unwrap().verts.iter().map(|&v| world(v)).collect();
+            let got = glb.points("Cable", 0, t);
+            for p in &got {
+                let off = want.iter().map(|w| (*w - *p).len()).fold(f64::INFINITY, f64::min);
+                assert!(off < 2e-3 * unit.meters_per_unit(), "{parent} at {t} s: {p:?} is {off} from the preview");
+            }
+        }
+        // At rest nothing is bent, and the end on the lid goes with the lid.
+        let (rest, open) = (s.posed("open", 0.0).unwrap(), s.posed("open", 1.0).unwrap());
+        let cable = &s.get_part("Cable").unwrap().verts;
+        for (i, v) in cable.iter().enumerate() {
+            assert!((rest.get_part("Cable").unwrap().verts[i] - *v).len() < 1e-9);
+            let lid = (*v - HINGE).rotate_x(-f64::to_radians(100.0)) + HINGE + Vec3::Y * 0.5;
+            let off = (open.get_part("Cable").unwrap().verts[i] - lid).len();
+            assert!(v.z < 1.0 || v.x > 1.001 || off < 1e-3, "{v:?}: {off}");
+        }
+    }
+}
+
+#[test]
+fn only_a_clip_that_moves_an_end_bends_a_cable() {
+    let mut s = wired_chest();
+    let count = |s: &Scene, key: &str| Glb::read(&s.export_scene_glb_bytes(true).unwrap()).json[key].as_array().map_or(0, Vec::len);
+    assert_eq!(count(&s, "skins"), 0);
+    s.set_animation(Animation { name: "slip".into(), tracks: vec![slide("Latch", Vec3::X, &[(0.0, 0.0), (0.2, 0.3)])], ..Default::default() }).unwrap();
+    assert_eq!(count(&s, "skins"), 0);
+    s.set_animation(open_clip()).unwrap();
+    let glb = Glb::read(&s.export_scene_glb_bytes(true).unwrap());
+    assert_eq!(glb.json["skins"].as_array().unwrap().len(), 1);
+    let bent = |clip: usize| glb.json["animations"][clip]["channels"].as_array().unwrap().iter().filter(|c| glb.json["nodes"][c["target"]["node"].as_u64().unwrap() as usize]["name"].as_str().unwrap().starts_with("Cable_")).count();
+    assert_eq!((bent(0), bent(1)), (0, 26));
+}
+
+#[test]
+fn a_spring_is_pressed_evenly_along_its_axis() {
+    let mut s = Scene::new();
+    s.set_part("Base", block([1.0, 1.0, 0.1], [0.0, 0.0, -0.05])).unwrap();
+    s.set_part("Button", block([0.5, 0.5, 0.1], [0.0, 0.0, 1.05])).unwrap();
+    let coil: Vec<Vec3> = (0..=96).map(|i| (f64::from(i) * std::f64::consts::TAU / 16.0, 0.03 + 0.94 * f64::from(i) / 96.0)).map(|(a, z)| Vec3::new(0.2 * a.cos(), 0.2 * a.sin(), z)).collect();
+    s.set_part("Spring", schnapps_core::primitives::make_tube(&coil, 0.02, 6, false, 1).unwrap()).unwrap();
+    let err = s.set_flex("Spring", tied("Base", "Button", None)).unwrap_err().to_string();
+    assert!(err.contains("give the direction of its length: axis=z"), "{err}");
+    // The order of the ends does not matter: each goes to the part it is near.
+    for ends in [["Base", "Button"], ["Button", "Base"]] {
+        assert_eq!(s.set_flex("Spring", tied(ends[0], ends[1], Some(Vec3::Z))).unwrap(), None);
+        s.set_animation(Animation { name: "press".into(), tracks: vec![slide("Button", -Vec3::Z, &[(0.0, 0.0), (0.2, 0.4)])], ..Default::default() }).unwrap();
+        let (rest, pressed) = (s.get_part("Spring").unwrap(), s.posed("press", 0.2).unwrap());
+        let (lo, hi) = (rest.aabb().min.z, rest.aabb().max.z);
+        for (v, p) in rest.verts.iter().zip(&pressed.get_part("Spring").unwrap().verts) {
+            let want = Vec3::new(v.x, v.y, v.z - 0.4 * (v.z - lo) / (hi - lo));
+            assert!((*p - want).len() < 1e-9, "{v:?}: {p:?} != {want:?}");
+        }
+    }
+    assert_plays(&s, 0, &[0.0, 0.1, 0.2], &["Spring", "Button"], true);
+}
+
+#[test]
+fn unusable_flexible_parts_are_refused() {
+    let mut s = wired_chest();
+    let fails = |s: &mut Scene, part: &str, flex: Flex, want: &str| {
+        let err = s.set_flex(part, flex).unwrap_err().to_string();
+        assert!(err.contains(want), "{err}");
+    };
+    fails(&mut s, "Cable", tied("Body", "Lit", None), "flex 'Cable': unknown part or group 'Lit' (existing parts: Body, Cable");
+    fails(&mut s, "Cable", tied("Body", "Cable", None), "cannot hold its own end");
+    fails(&mut s, "Knob", tied("Body", "Cable", None), "'Cable' is flexible itself");
+    let two_rings = schnapps_core::primitives::make_tube(&[Vec3::new(-1.2, 0.0, 0.2), Vec3::new(-1.2, 0.0, 1.0)], 0.02, 8, false, 1).unwrap();
+    s.set_part("Hose", two_rings).unwrap();
+    assert!(s.set_flex("Hose", tied("Body", "Lid", None)).unwrap().unwrap().contains("% of its length has no vertices"));
+    let moved = Animation { name: "a".into(), tracks: vec![slide("Cable", Vec3::X, &[(0.0, 0.0), (1.0, 1.0)])], ..Default::default() };
+    assert!(s.set_animation(moved).unwrap_err().to_string().contains("'Cable' is flexible: it follows the parts that hold its ends"));
+    s.set_animation(open_clip()).unwrap();
+    s.checkpoint("tied");
+    s.remove_part("Cable").unwrap();
+    assert_eq!(s.flexible_parts(), ["Hose"]);
+    s.rollback("tied").unwrap();
+    s.remove_part("Knob").unwrap();
+    s.remove_part("open").unwrap();
+    s.remove_part("Lid").unwrap();
+    s.set_animation(Animation { name: "a".into(), tracks: vec![slide("Body", Vec3::X, &[(0.0, 0.0), (1.0, 1.0)])], ..Default::default() }).map(drop).unwrap_err();
+}
+
+#[test]
+fn a_video_keeps_a_bending_cable_in_the_picture() {
+    let mut s = wired_chest();
+    s.set_animation(Animation { name: "off".into(), tracks: vec![slide("Lid", Vec3::Z, &[(0.0, 0.0), (0.2, 3.0)])], ..Default::default() }).unwrap();
+    let mut o = LookOptions { size: 128, anim: Some("off".into()), views: vec!["left".into()], ..Default::default() };
+    // Only the cable is drawn, so nothing else makes room for it.
+    o.render.hide = ["Body", "Lid", "Knob", "Latch"].map(String::from).to_vec();
+    let mut frames = Vec::new();
+    look_video(&s, &o, 10.0, 0.0, |f| { frames.push(f.rgb.clone()); Ok(()) }).unwrap();
+    let edge = |f: &[u8]| -> Vec<u8> {
+        (22..150).flat_map(|y| [0, 127].map(|x| f[(y * 128 + x) * 3])).chain((0..128).map(|x| f[(22 * 128 + x) * 3])).collect()
+    };
+    assert!(frames.len() == 3 && frames[0] != frames[2]);
+    assert!(frames.iter().all(|f| edge(f) == edge(&frames[0])));
 }
 
 #[test]

@@ -6,7 +6,7 @@ use schnapps_core::Scene;
 use schnapps_lang::{eval_script_typed, Dialect};
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "[--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--view V[;...]] [--align auto|bbox|calib] [--calib FILE] [--thresh N] [--no-fill-holes]] \
+pub const USAGE: &str = "[--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--view V[;...]] [--align auto|bbox|calib|fit] [--calib FILE] [--thresh N] [--no-fill-holes]] \
 [--budget \"Head=3000,A+B=2500\" | --budget-file FILE] [--target-tris MIN-MAX] [--hide \"A,B*\"] [-o|--out OUT.glb] [--render PNG] [--no-strict] <file.schnapps>";
 
 #[derive(Debug)]
@@ -61,7 +61,7 @@ pub fn parse(args: &[String]) -> Result<CheckArgs, String> {
 /// `Err` = eval, export or reference failure (exit 1).
 pub fn run(args: &[String]) -> Result<String, String> {
     let CheckArgs { opts, file, render, strict } = parse(args)?;
-    let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read '{file}': {e}"))?;
+    let src = crate::read_script(&file)?;
     let mut scene = Scene::new();
     scene.strict_manifold = strict;
     scene.set_script_dir(Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf));

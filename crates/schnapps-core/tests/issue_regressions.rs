@@ -77,34 +77,28 @@ fn loose_shell_mesh(n: usize) -> PolyMesh {
 
 #[test]
 fn overlap_check_is_near_linear_on_thousands_of_shells() {
-    // Parallel diagonal slivers (overlapping AABBs) and jittered loose shells must both clear rapidly.
-    let slivers = sliver_mesh(8000);
-    let t0 = Instant::now();
-    let r = check_overlapping_components(&slivers);
-    let dt_sliver = t0.elapsed().as_secs_f64();
-    assert_eq!(r, OverlapCheck::Clear, "parallel slivers do not overlap");
+    // Parallel diagonal slivers: every box overlaps every other, half a billion triangle pairs.
+    // The check may visit some tens of millions before it gives up as `Unverified`, so `Clear`
+    // itself proves that it did not go through the pairs, on a machine of any speed.
+    let slivers = check_overlapping_components(&sliver_mesh(8000));
+    assert_eq!(slivers, OverlapCheck::Clear, "parallel slivers do not overlap");
 
-    let loose = loose_shell_mesh(6000);
-    let t1 = Instant::now();
-    let r2 = check_overlapping_components(&loose);
-    let dt_loose = t1.elapsed().as_secs_f64();
-    assert_eq!(
-        r2,
-        OverlapCheck::Clear,
-        "jittered grid shells do not overlap"
-    );
-
-    println!("overlap_check: 8000 slivers {dt_sliver:.3}s, 6000 loose shells {dt_loose:.3}s");
-    let sliver_limit = if cfg!(debug_assertions) { 5.0 } else { 1.0 };
-    let loose_limit = if cfg!(debug_assertions) { 5.0 } else { 1.0 };
-    assert!(
-        dt_sliver < sliver_limit,
-        "8000 slivers took {dt_sliver:.2}s (limit {sliver_limit:.1}s)"
-    );
-    assert!(
-        dt_loose < loose_limit,
-        "6000 loose shells took {dt_loose:.2}s (limit {loose_limit:.1}s)"
-    );
+    // Loose shells: eight times as many must take about eight times as long. A ratio, because the
+    // seconds depend on what else the machine runs. Work over all pairs would give 64.
+    let meshes = [loose_shell_mesh(1000), loose_shell_mesh(8000)];
+    let mut best = [f64::INFINITY; 2];
+    // The least of alternating runs: a pause of the machine hits one run, not all of them.
+    for _ in 0..5 {
+        for (mesh, best) in meshes.iter().zip(&mut best) {
+            let t = Instant::now();
+            let r = check_overlapping_components(mesh);
+            *best = best.min(t.elapsed().as_secs_f64());
+            assert_eq!(r, OverlapCheck::Clear, "jittered grid shells do not overlap");
+        }
+    }
+    let ratio = best[1] / best[0];
+    println!("overlap_check: 1000 loose shells {:.4}s, 8000 {:.4}s, ratio {ratio:.1}", best[0], best[1]);
+    assert!(ratio < 24.0, "8000 loose shells took {ratio:.1} times as long as 1000");
 }
 
 #[test]

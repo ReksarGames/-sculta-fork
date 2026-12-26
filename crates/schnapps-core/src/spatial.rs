@@ -340,6 +340,33 @@ impl CornerColorField {
     }
 }
 
+/// Whether some face of `mesh` has a color per corner.
+pub fn has_corner_colors(mesh: &PolyMesh) -> bool {
+    mesh.faces
+        .iter()
+        .any(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len())
+}
+
+/// Give white to every face without per-corner colors: the color it exports with on its own, so
+/// a union with a painted part does not tint it.
+pub fn whiten_uncolored(mesh: &mut PolyMesh) {
+    for f in &mut mesh.faces {
+        if f.colors.len() != f.verts.len() {
+            f.colors = vec![[1.0; 4]; f.verts.len()];
+        }
+    }
+}
+
+/// Give `out`, a rebuilt version of `src` in the same place (bevel, shell, remesh...), the corner
+/// colors of `src` where the operation dropped them.
+pub fn carry_corner_colors(src: &PolyMesh, out: &mut PolyMesh) {
+    if has_corner_colors(out) {
+        fill_missing_corner_colors(out);
+    } else if let Some(field) = CornerColorField::of(src) {
+        field.paint(out);
+    }
+}
+
 /// Color the faces of `mesh` that have no per-corner colors from its colored faces, when it has
 /// both (a boolean tool or an added piece without a bake next to baked faces): each corner takes
 /// the color of the nearest colored surface, so a cut wall continues the rim it starts from
@@ -2302,6 +2329,89 @@ fn bary(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f64, f64, f64) {
     (1.0 - v - w, v, w)
 }
 
+/// A mesh's triangles in a BVH with shading normals: nearest point, ray hit and normal there.
+pub(crate) struct ShadedSurface {
+    tris: Vec<FastTri>,
+    normals: Vec<[Vec3; 3]>,
+    bvh: SpatialBvh,
+}
+
+impl ShadedSurface {
+    /// Normals are smoothed across edges under `smooth_deg` degrees.
+    pub(crate) fn new(target: &PolyMesh, smooth_deg: f64) -> Self {
+        let mut shaded = target.clone();
+        shaded.smooth_angle_deg = Some(smooth_deg);
+        let (corner_n, offsets) = shaded.compute_corner_normals_flat();
+        let mut tris = Vec::with_capacity(target.faces.len() * 2);
+        let mut normals = Vec::with_capacity(target.faces.len() * 2);
+        for fi in 0..target.faces.len() {
+            for cs in target.triangulate_face_corners(fi) {
+                let v = cs.map(|c| target.verts[target.faces[fi].verts[c]]);
+                normals.push(cs.map(|c| corner_n[offsets[fi] + c]));
+                tris.push(FastTri {
+                    v,
+                    aabb: Aabb {
+                        min: v[0].min(v[1]).min(v[2]),
+                        max: v[0].max(v[1]).max(v[2]),
+                    },
+                });
+            }
+        }
+        let bvh = SpatialBvh::build(&tris);
+        Self { tris, normals, bvh }
+    }
+
+    /// Shading normal at `p` on triangle `ti`.
+    pub(crate) fn normal_at(&self, ti: usize, p: Vec3) -> Vec3 {
+        let [a, b, c] = self.tris[ti].v;
+        let (u, v, w) = bary(p, a, b, c);
+        let [na, nb, nc] = self.normals[ti];
+        let n = na * u + nb * v + nc * w;
+        if n.len_sq() > 1e-30 {
+            n.normalized()
+        } else {
+            (b - a).cross(c - a).normalized()
+        }
+    }
+
+    pub(crate) fn nearest(&self, p: Vec3) -> Option<(usize, Vec3)> {
+        let ti = self.bvh.nearest_tri(&self.tris, p)?;
+        let t = &self.tris[ti];
+        Some((ti, closest_pt_on_tri(p, t.v[0], t.v[1], t.v[2])))
+    }
+
+    /// First surface hit of the ray from `o` along unit `dir` within `far` (Moller-Trumbore).
+    pub(crate) fn cast(&self, o: Vec3, dir: Vec3, far: f64) -> Option<(usize, Vec3)> {
+        let mut best = far;
+        let mut hit = None;
+        self.bvh
+            .0
+            .traverse_ray_ordered(o, dir, 1e-9, &mut best, |leaf, best| {
+                for &ti in leaf {
+                    let [a, b, c] = self.tris[ti as usize].v;
+                    let (e1, e2) = (b - a, c - a);
+                    let p = dir.cross(e2);
+                    let det = e1.dot(p);
+                    if det.abs() < 1e-18 {
+                        continue;
+                    }
+                    let s = o - a;
+                    let u = s.dot(p) / det;
+                    let q = s.cross(e1);
+                    let w = dir.dot(q) / det;
+                    let t = e2.dot(q) / det;
+                    // A little slack so a ray down a shared edge cannot slip between its two triangles.
+                    const E: f64 = 1e-9;
+                    if u >= -E && w >= -E && u + w <= 1.0 + E && t > 0.0 && t < *best {
+                        *best = t;
+                        hit = Some((ti as usize, o + dir * t));
+                    }
+                }
+            });
+        hit
+    }
+}
+
 /// Shrinkwrap `mesh` onto `target`'s surface, keeping its thickness: the side of `mesh` facing the
 /// target (most advanced along the projection direction `d`) lands `offset` off the surface, and a
 /// vertex `h` behind that side ends `offset + h` out along the target's shading normal (smoothed
@@ -2323,48 +2433,14 @@ pub fn conform_mesh(
     }
     // Shading normals smoothed across edges under 60 degrees: a cylinder's side stays round while
     // its rim does not lean the plates toward the caps.
-    let mut shaded = target.clone();
-    shaded.smooth_angle_deg = Some(60.0);
-    let (corner_n, offsets) = shaded.compute_corner_normals_flat();
-    let mut tris = Vec::with_capacity(target.faces.len() * 2);
-    let mut tri_n: Vec<[Vec3; 3]> = Vec::with_capacity(target.faces.len() * 2);
-    for fi in 0..target.faces.len() {
-        for cs in target.triangulate_face_corners(fi) {
-            let v = cs.map(|c| target.verts[target.faces[fi].verts[c]]);
-            tri_n.push(cs.map(|c| corner_n[offsets[fi] + c]));
-            tris.push(FastTri {
-                v,
-                aabb: Aabb {
-                    min: v[0].min(v[1]).min(v[2]),
-                    max: v[0].max(v[1]).max(v[2]),
-                },
-            });
-        }
-    }
-    let bvh = SpatialBvh::build(&tris);
-    let normal_at = |ti: usize, p: Vec3| {
-        let [a, b, c] = tris[ti].v;
-        let (u, v, w) = bary(p, a, b, c);
-        let [na, nb, nc] = tri_n[ti];
-        let n = na * u + nb * v + nc * w;
-        if n.len_sq() > 1e-30 {
-            n.normalized()
-        } else {
-            (b - a).cross(c - a).normalized()
-        }
-    };
-    let nearest = |p: Vec3| {
-        let ti = bvh.nearest_tri(&tris, p)?;
-        let t = &tris[ti];
-        Some((ti, closest_pt_on_tri(p, t.v[0], t.v[1], t.v[2])))
-    };
+    let surf = ShadedSurface::new(target, 60.0);
     let bb = mesh.aabb();
     let d = match dir {
         Some(d) if d.len_sq() > 1e-18 => d.normalized(),
         Some(_) => return Err("conform: dir must be a non-zero vector".into()),
         None => {
             let c = bb.center();
-            let (_, q) = nearest(c).ok_or("conform: target has no triangles")?;
+            let (_, q) = surf.nearest(c).ok_or("conform: target has no triangles")?;
             let to = q - c;
             if to.len_sq() < 1e-18 {
                 return Err(
@@ -2372,7 +2448,7 @@ pub fn conform_mesh(
                 );
             }
             // A centre inside the target is pushed out through the nearest surface.
-            if point_inside_tris(&tris, c) {
+            if point_inside_tris(&surf.tris, c) {
                 -to.normalized()
             } else {
                 to.normalized()
@@ -2395,58 +2471,29 @@ pub fn conform_mesh(
         verts: out.verts.len(),
         ..Default::default()
     };
-    // First surface hit of the ray from `o` along unit `dir` (Moller-Trumbore).
-    let cast = |o: Vec3, dir: Vec3| {
-        let mut best = 4.0 * reach;
-        let mut hit = None;
-        bvh.0
-            .traverse_ray_ordered(o, dir, 1e-9, &mut best, |leaf, best| {
-                for &ti in leaf {
-                    let [a, b, c] = tris[ti as usize].v;
-                    let (e1, e2) = (b - a, c - a);
-                    let p = dir.cross(e2);
-                    let det = e1.dot(p);
-                    if det.abs() < 1e-18 {
-                        continue;
-                    }
-                    let s = o - a;
-                    let u = s.dot(p) / det;
-                    let q = s.cross(e1);
-                    let w = dir.dot(q) / det;
-                    let t = e2.dot(q) / det;
-                    // A little slack so a ray down a shared edge cannot slip between its two triangles.
-                    const E: f64 = 1e-9;
-                    if u >= -E && w >= -E && u + w <= 1.0 + E && t > 0.0 && t < *best {
-                        *best = t;
-                        hit = Some((ti as usize, o + dir * t));
-                    }
-                }
-            });
-        hit
-    };
     for v in &mut out.verts {
         let h = front - v.dot(d);
         let base = *v + d * h;
         let (s, n) = if dir.is_some() {
-            let Some((ti, s)) = cast(base - d * reach, d).or_else(|| {
+            let Some((ti, s)) = surf.cast(base - d * reach, d, 4.0 * reach).or_else(|| {
                 stats.missed += 1;
-                nearest(base)
+                surf.nearest(base)
             }) else {
                 continue;
             };
-            let n = normal_at(ti, s);
+            let n = surf.normal_at(ti, s);
             (s, if n.dot(d) > 0.0 { -n } else { n })
         } else {
             // The nearest point alone would pile whole regions onto the target's edges and corners;
             // re-cast along its smooth normal instead, which turns continuously over the surface.
-            let Some((ti, s)) = nearest(base) else {
+            let Some((ti, s)) = surf.nearest(base) else {
                 continue;
             };
-            let n = normal_at(ti, s);
+            let n = surf.normal_at(ti, s);
             // shortcut: on a concave target the re-cast may land on a nearer lobe; give dir= there.
-            match cast(base + n * reach, -n) {
+            match surf.cast(base + n * reach, -n, 4.0 * reach) {
                 Some((t2, s2)) if (s2 - s).len() <= (base - s).len() + 1e-9 * reach => {
-                    (s2, normal_at(t2, s2))
+                    (s2, surf.normal_at(t2, s2))
                 }
                 _ => (s, n),
             }

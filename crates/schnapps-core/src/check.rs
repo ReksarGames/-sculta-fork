@@ -107,7 +107,15 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
         if !(inv.watertight && inv.consistent_winding) {
             // Bad already in the scene, or broken only by the export?
             let src = scene.get_part(name).ok().map(|m| MeshInvariants::compute(m)).filter(|i| i.watertight && i.consistent_winding);
-            bad.push(format!("{name} (NM={} B={}{})", inv.non_manifold_edges, inv.boundary_edges, if src.is_some() { ", export only" } else { "" }));
+            // The scene's own mesh has the script's coordinates; the read-back one is Z-up.
+            let place = if src.is_some() { None } else { scene.get_part(name).ok().and_then(|m| crate::boolean::diagnose_bad_edges(m)) };
+            bad.push(format!(
+                "{name} (NM={} B={}{}{})",
+                inv.non_manifold_edges,
+                inv.boundary_edges,
+                if src.is_some() { ", export only" } else { "" },
+                place.map_or(String::new(), |p| format!(", {p}"))
+            ));
         }
     }
     let total: usize = part_tris.values().sum();
@@ -151,7 +159,17 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
             for n in key.split('+') {
                 match part_tris.get(n) {
                     Some(t) => sum += t,
-                    None => rows.push(format!("{n}=? (no such part)")),
+                    None => {
+                        // Not a part: a group name or path stands for the parts under it.
+                        let under = |g: &str| format!("/{g}/").contains(&format!("/{}/", n.trim_matches('/')));
+                        let members: Vec<String> =
+                            part_tris.keys().filter(|p| scene.part_group(p).is_some_and(under)).cloned().collect();
+                        if members.is_empty() {
+                            rows.push(format!("{n}=? (no such part or group)"));
+                        }
+                        sum += members.iter().map(|m| part_tris[m]).sum::<usize>();
+                        used.extend(members);
+                    }
                 }
                 used.push(n.to_string());
             }
@@ -207,6 +225,10 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
     }
 
     // Moving parts: what each clip drives into its neighbours.
+    let flexible = scene.flexible_parts();
+    if !scene.animations().is_empty() && !flexible.is_empty() {
+        lines.push(format!("flexible, not checked for collisions: {}", flexible.join(", ")));
+    }
     for clip in scene.animations() {
         let found = scene.clip_hits(&clip.name).map_err(|e| e.to_string())?;
         let head = format!("anim '{}' {} s:", clip.name, clip.length());
@@ -237,6 +259,7 @@ pub fn check(scene: &Scene, obs: Option<&Observation>, o: &CheckOptions) -> Resu
         for ((v, score), miss) in res.ious.iter().zip(&res.misses) {
             lines.push(format!("iou {v} {score:.3}{}{miss}", if miss.is_empty() { "" } else { " — " }));
         }
+        lines.extend(res.text.lines().filter(|l| l.starts_with("note: bbox fit")).map(str::to_string));
         if o.render {
             png = Some(res.png);
         }
@@ -277,6 +300,12 @@ mod tests {
         assert!(t.contains("tris 24 target 1000-2000: UNDER 98%"), "{t}");
         assert!(t.contains("budget: Big 12/10 OVER +20%") && t.contains("unbudgeted: Small 12"), "{t}");
         assert!(t.contains("add P1/P2 detail on: Big, Small"), "{t}");
+        // A group name stands for its parts.
+        scene.set_part_group("Big", "Cab/Door").unwrap();
+        scene.set_part_group("Small", "Cab").unwrap();
+        let o = CheckOptions { budget: vec![("Cab".into(), 30), ("Cab/Door".into(), 12), ("Roof".into(), 5)], ..Default::default() };
+        let t = check(&scene, Some(&obs), &o).unwrap().text;
+        assert!(t.contains("Cab 24/30, Cab/Door 12/12, Roof=? (no such part or group)") && !t.contains("unbudgeted"), "{t}");
         assert!(t.contains("bbox 3.1000 x 2.0000 x 2.0000"), "{t}");
 
         // Reference = a square silhouette; the wider model fitted onto it leaves red/blue cells.

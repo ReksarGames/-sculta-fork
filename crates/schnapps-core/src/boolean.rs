@@ -11434,13 +11434,68 @@ pub fn has_overlapping_components(mesh: &PolyMesh) -> bool {
 /// `box(4, 4, 4) | cut(box(2, 2, 2))` leaves: inward-facing (negative signed volume) and
 /// enclosed by the other shells (their winding number at one of its vertices is about 1).
 /// They belong to the body around them, so lint does not count them as floating shells.
+/// Cluster of every shell of a `join`ed mesh: shells that touch or run into each other hold
+/// together, so only a cluster apart from the rest floats. `None` when the mesh is not glued.
+fn glued_clusters(mesh: &PolyMesh) -> Option<Vec<u32>> {
+    // shortcut: pairs are tested one by one; past this many shells all count as separate.
+    const MAX_SHELLS: usize = 600;
+    if !mesh.glued {
+        return None;
+    }
+    let groups = connected_face_groups(mesh);
+    if groups.len() > MAX_SHELLS {
+        return None;
+    }
+    let shells: Vec<(PolyMesh, Aabb)> = groups
+        .iter()
+        .map(|g| {
+            let m = crate::export::extract_shell_submesh(mesh, g);
+            let bb = m.aabb();
+            (m, bb)
+        })
+        .collect();
+    let mut parents: Vec<u32> = (0..shells.len() as u32).collect();
+    let near = 1e-5 * mesh.aabb().size().len();
+    for i in 0..shells.len() {
+        for j in i + 1..shells.len() {
+            use crate::invariants::{dsu_find, dsu_union};
+            let (a, b) = (i as u32, j as u32);
+            if !shells[i].1.overlaps(&shells[j].1, near)
+                || dsu_find(&mut parents, a) == dsu_find(&mut parents, b)
+            {
+                continue;
+            }
+            let (kind, _) =
+                crate::spatial::classify_contact(&shells[i].0, &shells[j].0, 1e-3, Some(near));
+            if kind != crate::spatial::ContactKind::Disjoint {
+                dsu_union(&mut parents, a, b);
+            }
+        }
+    }
+    Some(
+        (0..shells.len() as u32)
+            .map(|i| crate::invariants::dsu_find(&mut parents, i))
+            .collect(),
+    )
+}
+
+/// How many shells of a `join`ed mesh are held by another one, and so are not bodies of their own.
+pub(crate) fn count_held_shells(mesh: &PolyMesh) -> usize {
+    glued_clusters(mesh).map_or(0, |c| {
+        c.iter().enumerate().filter(|&(i, &root)| root != i as u32).count()
+    })
+}
+
 /// `FLOATING_SHELL` detail: every shell except the largest (by bounding-box diagonal), largest
 /// first, as centre, size and triangle count, at most 8 listed. Inward-facing shells (voids) are
 /// left out, as lint does not count sealed cavities as bodies.
 pub(crate) fn describe_shells(mesh: &PolyMesh) -> String {
-    let mut shells: Vec<(Aabb, usize)> = connected_face_groups(mesh)
+    let clusters = glued_clusters(mesh);
+    let groups = connected_face_groups(mesh);
+    let bodies = groups
         .iter()
-        .filter_map(|faces| {
+        .enumerate()
+        .filter_map(|(i, faces)| {
             let mut bb = Aabb::empty();
             let mut tris = 0;
             let mut vol6 = 0.0;
@@ -11454,9 +11509,17 @@ pub(crate) fn describe_shells(mesh: &PolyMesh) -> String {
                     vol6 += a.dot(b.cross(c));
                 }
             }
-            (vol6 >= 0.0).then_some((bb, tris))
-        })
-        .collect();
+            let body = clusters.as_ref().map_or(i as u32, |c| c[i]);
+            (vol6 >= 0.0).then_some((body, bb, tris))
+        });
+    let mut joined: std::collections::BTreeMap<u32, (Aabb, usize)> = Default::default();
+    for (body, bb, tris) in bodies {
+        let e = joined.entry(body).or_insert((Aabb::empty(), 0));
+        e.0.include(bb.min);
+        e.0.include(bb.max);
+        e.1 += tris;
+    }
+    let mut shells: Vec<(Aabb, usize)> = joined.into_values().collect();
     shells.sort_by(|a, b| b.0.size().len().total_cmp(&a.0.size().len()));
     let rest = shells.get(1..).unwrap_or_default();
     const SHOWN: usize = 8;

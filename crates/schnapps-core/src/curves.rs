@@ -590,8 +590,8 @@ pub fn make_extrude_2d_with_holes(
     if outer_in.len() < 3 {
         return Err("extrude2d requires at least 3 outer polygon points".into());
     }
-    if holes_in.len() > 32 {
-        return Err("extrude2d exceeds maximum of 32 holes".into());
+    if holes_in.len() > crate::sketch2d::MAX_HOLES {
+        return Err(format!("extrude2d exceeds maximum of {} holes", crate::sketch2d::MAX_HOLES));
     }
     let (z_lo, z_hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
     if (z_hi - z_lo).abs() < 1e-6 {

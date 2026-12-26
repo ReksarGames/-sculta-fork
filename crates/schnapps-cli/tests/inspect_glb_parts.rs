@@ -57,3 +57,23 @@ fn inspect_checks_each_glb_node_on_its_own() {
     assert!(report.get("parts").is_none(), "{report}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn look_check_and_lint_open_a_glb_directly() {
+    let dir = std::env::temp_dir().join(format!("schnapps-glb-input-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, glb, png) = (dir.join("m.schnapps"), dir.join("m.glb"), dir.join("m.png"));
+    std::fs::write(&script, "Lid = box(1,1,0.1,at=(0,0,1))\nBody = box(1,1,1)\n").unwrap();
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_schnapps")).args(args).output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{args:?}: {text}");
+        text
+    };
+    run(&["eval".as_ref(), script.as_ref(), "--scene".as_ref(), "-o".as_ref(), glb.as_ref()]);
+    assert!(run(&["check".as_ref(), glb.as_ref()]).contains("parts: Body 12, Lid 12"));
+    run(&["look".as_ref(), glb.as_ref(), "-o".as_ref(), png.as_ref()]);
+    assert!(png.exists());
+    run(&["lint".as_ref(), glb.as_ref()]);
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -413,7 +413,7 @@ t1 = box(1, 1, 1) | mat("tile_" + 1.5, color=(0, 1, 0)) | move(2, 0, 0)"#)
 #[test]
 fn the_grammar_accepts_percent_and_the_new_calls() {
     // `//` and `%` sit with `*` and `/`; the new functions are ordinary calls through the generic `call` rule.
-    assert!(SPEC_PIPE_GBNF.contains(r#"mul-expr   ::= unary-expr (ws ("*" | "//" | "/" | "%") ws unary-expr)*"#));
+    assert!(SPEC_PIPE_GBNF.contains(r#"mul-expr   ::= unary-expr (ws ("*" | "//" | "/" | "%") ws-nl unary-expr)*"#));
     assert!(SPEC_PIPE_GBNF.contains(r#"call       ::= ident "(" ws-nl arg-list? ws-nl ")""#));
 }
 

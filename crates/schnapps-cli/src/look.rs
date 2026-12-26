@@ -2,23 +2,25 @@
 //! next to a reference crop with a silhouette overlay and IoU. With `--video` / `--frames`, an
 //! `anim()` clip seen by a held or orbiting camera.
 
-use schnapps_core::look::{look, look_video, Canvas, LookOptions};
+use schnapps_core::look::{look, look_tiles, look_video, Canvas, LookOptions, Tile};
 use schnapps_core::Scene;
 use schnapps_lang::{eval_script, Dialect};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-pub const USAGE: &str = "[--view 34|front|back|left|right|top|iso|AZ,EL[;...]|sheet] [--sheet \"34,left,front\"] \
+pub const USAGE: &str = "[--view 34|front|back|left|right|top|iso|AZ,EL[;...]|sheet] [--sheet \"34,left,front\"|parts] \
 [--part NAME [--isolate]] [--hide \"A,B*\"] [--colliders] [--cols N] [--tile PX] [--zoom F] [--size PX] [--ortho|--persp] [--focus A,B] [--highlight A,B] [--wire] [--labels] \
-[--grid] [--no-ref] [--no-tex] [--no-outline] [--no-ao] [--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--calib FILE] [--save-calib] [--align auto|bbox|calib] \
+[--grid] [--no-ref] [--no-tex] [--no-outline] [--no-ao] [--ref SHEET.png [--ref-crop X,Y,W,H[;...]] [--calib FILE] [--save-calib] [--align auto|bbox|calib|fit] \
 [--compare full|overlay] [--thresh N] [--no-fill-holes]] \
-[[--anim EARLIER --time SEC ...] --anim CLIP [--time SEC | [--video OUT.mp4] [--frames DIR] [--fps N] [--orbit DEG]]] [--out|-o PNG] <file.schnapps>";
+[[--anim EARLIER --time SEC ...] --anim CLIP [--time SEC | [--video OUT.mp4] [--frames DIR] [--fps N] [--orbit DEG]]] [--out|-o PNG] <file.schnapps|.glb> [more files: one tile each]";
 
 #[derive(Debug)]
 pub struct LookArgs {
     pub opts: LookOptions,
     pub file: String,
+    /// More models for the same picture.
+    pub more: Vec<String>,
     pub out: PathBuf,
     /// The whole clip instead of one PNG.
     pub movie: Option<Movie>,
@@ -48,7 +50,7 @@ pub fn split_values(args: &[String]) -> Vec<String> {
 pub fn parse(args: &[String]) -> Result<LookArgs, String> {
     let args = split_values(args);
     let mut opts = LookOptions::default();
-    let (mut file, mut out) = (None, None);
+    let (mut file, mut out, mut more) = (None, None, Vec::new());
     let (mut video, mut frames, mut fps, mut orbit) = (None, None, None, None);
     let mut i = 0;
     while i < args.len() {
@@ -68,7 +70,7 @@ pub fn parse(args: &[String]) -> Result<LookArgs, String> {
             "--no-outline" => opts.set("outline", "false")?,
             "--no-ao" => opts.set("ao", "false")?,
             "--out" | "-o" | "--view" | "--part" | "--zoom" | "--size" | "--ref" | "--ref-crop" | "--calib" | "--align"
-            | "--compare" | "--thresh" | "--sheet" | "--focus" | "--highlight" | "--hide" | "--cols" | "--tile" | "--anim" | "--time"
+            | "--compare" | "--thresh" | "--sheet" | "--focus" | "--highlight" | "--hide" | "--cols" | "--bg" | "--tile" | "--anim" | "--time"
             | "--video" | "--frames" | "--fps" | "--orbit" => {
                 let v = args.get(i + 1).ok_or_else(|| format!("{a} requires a value"))?;
                 let num = || v.parse::<f64>().map_err(|_| format!("{a} must be a number, got '{v}'"));
@@ -83,7 +85,7 @@ pub fn parse(args: &[String]) -> Result<LookArgs, String> {
                 i += 1;
             }
             _ if a.starts_with('-') && a.len() > 1 => return Err(format!("unknown option '{a}'")),
-            _ if file.is_some() => return Err(format!("unexpected extra input file '{a}'")),
+            _ if file.is_some() => more.push(a.to_string()),
             _ => file = Some(a.to_string()),
         }
         i += 1;
@@ -103,22 +105,40 @@ pub fn parse(args: &[String]) -> Result<LookArgs, String> {
         let p = Path::new(&file);
         p.with_file_name(format!("{}_look.png", p.file_stem().and_then(|s| s.to_str()).unwrap_or("model")))
     });
-    Ok(LookArgs { opts, file, out, movie })
+    if movie.is_some() && !more.is_empty() {
+        return Err(format!("--video and --frames film one file, got also '{}'", more[0]));
+    }
+    Ok(LookArgs { opts, file, more, out, movie })
 }
 
 pub fn run(args: &[String]) -> Result<String, String> {
-    let LookArgs { opts, file, out, movie } = parse(args)?;
-    let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read '{file}': {e}"))?;
-    let mut scene = Scene::new();
-    // Relative load()/texture= paths resolve next to the script, as in `schnapps eval`.
-    scene.set_script_dir(Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf));
-    eval_script(&mut scene, Dialect::Pipe, &src)?;
+    let LookArgs { opts, file, more, out, movie } = parse(args)?;
+    let scene = eval_file(&file)?;
     if let Some(m) = movie {
         return film(&scene, &opts, &m);
     }
-    let res = look(&scene, &opts)?;
+    let res = if more.is_empty() {
+        look(&scene, &opts)?
+    } else {
+        let mut models = vec![(&file, scene)];
+        for f in &more {
+            models.push((f, eval_file(f).map_err(|e| format!("{f}: {e}"))?));
+        }
+        let label = |f: &String| Path::new(f).file_stem().map_or_else(|| f.clone(), |s| s.to_string_lossy().into_owned());
+        let tiles: Vec<Tile> = models.iter().map(|(f, scene)| Tile { label: label(f), scene, hide: Vec::new() }).collect();
+        look_tiles(&tiles, &opts)?
+    };
     std::fs::write(&out, &res.png).map_err(|e| format!("write {}: {e}", out.display()))?;
     Ok(format!("{}\nwrote {}", res.text, out.display()))
+}
+
+fn eval_file(file: &str) -> Result<Scene, String> {
+    let src = crate::read_script(file)?;
+    let mut scene = Scene::new();
+    // Relative load()/texture= paths resolve next to the script, as in `schnapps eval`.
+    scene.set_script_dir(Path::new(file).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf));
+    eval_script(&mut scene, Dialect::Pipe, &src)?;
+    Ok(scene)
 }
 
 /// Write the clip as a video, as numbered PNG frames, or both.

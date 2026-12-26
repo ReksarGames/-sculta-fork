@@ -1585,12 +1585,15 @@ fn texture_transform(info: Option<&Value>) -> UvTransform {
     ]
 }
 
-/// Optional per-vertex `TEXCOORD_0` (glTF 2.0 "Vertex Attributes": VEC2 as float32, unorm8 or unorm16),
+/// Optional per-vertex `set`, `TEXCOORD_0` or `TEXCOORD_1` (glTF 2.0 "Vertex Attributes": VEC2 as float32, unorm8 or unorm16),
 /// moved by `xf` (the `KHR_texture_transform` the material's images sample it through) and
-/// flipped to Schnapps's V-up convention so the GLB writer's `1 - v` gives back the transformed values.
+/// with `flip` turned to Schnapps's V-up convention, so that the GLB writer's `1 - v` gives back the
+/// transformed values; the second set (`uv2`) is stored as it is.
 /// A layout this reader does not handle (another type, a count that is not POSITION's, no bufferView) drops the UVs.
-fn read_texcoord0(
+fn read_texcoord(
     prim: &Value,
+    set: &str,
+    flip: bool,
     accessors: &[Value],
     buffer_views: &[Value],
     buffers: &[&[u8]],
@@ -1599,7 +1602,7 @@ fn read_texcoord0(
 ) -> Result<Option<Vec<[f32; 2]>>, String> {
     let Some(acc_i) = prim
         .get("attributes")
-        .and_then(|a| a.get("TEXCOORD_0"))
+        .and_then(|a| a.get(set))
         .and_then(|v| v.as_u64())
     else {
         return Ok(None);
@@ -1682,7 +1685,7 @@ fn read_texcoord0(
                         0.0
                     }
                 });
-                [u, 1.0 - v]
+                [u, if flip { 1.0 - v } else { v }]
             })
             .collect(),
     ))
@@ -1709,10 +1712,11 @@ fn texture_uv_set(info: &Value) -> u64 {
 }
 
 /// The image a glTF `textureInfo` points at, kept as its PNG or JPEG bytes with its sampler.
-/// Dropped (None) when it samples another UV set than `TEXCOORD_0`, lives outside the GLB
+/// Dropped (None) when it samples another UV set than `uv_set`, lives outside the GLB
 /// binary chunk, or is not PNG or JPEG. `images` keeps one shared copy per glTF image.
 fn read_texture(
     info: Option<&Value>,
+    uv_set: u64,
     gltf: &Value,
     buffer_views: &[Value],
     buffers: &[&[u8]],
@@ -1720,7 +1724,7 @@ fn read_texture(
     cache: &mut ImageCache,
 ) -> Option<Texture> {
     let info = info?;
-    if texture_uv_set(info) != 0 {
+    if texture_uv_set(info) != uv_set {
         return None;
     }
     let tex = gltf
@@ -1825,16 +1829,25 @@ impl GlbImportWarnings {
         }
     }
 
-    fn material(&mut self, mat: &Value) {
-        if mat.get("normalTexture").is_some() {
-            self.record("normal maps");
+    fn material(&mut self, mat: &Value, kept: &Material) {
+        if let Some(info) = mat.get("normalTexture") {
+            if kept.normal_tex.is_none() {
+                self.record("normal maps");
+            } else if info.get("scale").and_then(Value::as_f64).unwrap_or(1.0) != 1.0 {
+                self.record("normal map strength");
+            }
         }
-        if mat.get("occlusionTexture").is_some() {
-            self.record("occlusion maps");
+        if let Some(info) = mat.get("occlusionTexture") {
+            if kept.occlusion_tex.is_none() {
+                self.record("occlusion maps");
+            } else if info.get("strength").and_then(Value::as_f64).unwrap_or(1.0) != 1.0 {
+                self.record("occlusion map strength");
+            }
         }
-        if mat["pbrMetallicRoughness"]
-            .get("metallicRoughnessTexture")
-            .is_some()
+        if kept.orm_tex.is_none()
+            && mat["pbrMetallicRoughness"]
+                .get("metallicRoughnessTexture")
+                .is_some()
         {
             self.record("metallic-roughness maps");
         }
@@ -2272,7 +2285,7 @@ fn read_gltf_document(
     let mut weld = PosWeldTable::with_capacity(64);
     let imported_tag = Tag::from("imported");
     let mut weld_quant: Option<f64> = None;
-    let mut mat_map: HashMap<usize, (u16, UvTransform)> = HashMap::new();
+    let mut mat_map: HashMap<usize, (u16, UvTransform, Option<UvTransform>)> = HashMap::new();
     let mut images = ImageCache {
         images: HashMap::new(),
         budget: image_budget,
@@ -2566,7 +2579,7 @@ fn read_gltf_document(
             };
 
             // Optional PBR material, with the UV transform its images sample TEXCOORD_0 through
-            let mat: Option<(u16, UvTransform)> = prim
+            let mat: Option<(u16, UvTransform, Option<UvTransform>)> = prim
                 .get("material")
                 .and_then(|v| v.as_u64())
                 .map(|mi| mi as usize)
@@ -2646,11 +2659,11 @@ fn read_gltf_document(
                     if out.materials.is_empty() {
                         out.materials.push(Material::default());
                     }
-                    warnings.material(mval);
                     let base_info = pbr.and_then(|p| p.get("baseColorTexture"));
                     let emissive_info = mval.get("emissiveTexture");
                     let base_color_tex = read_texture(
                         base_info,
+                        0,
                         gltf,
                         buffer_views,
                         buffers,
@@ -2666,6 +2679,7 @@ fn read_gltf_document(
                     let emissive_tex = if base_xf.is_none_or(|xf| xf == emissive_xf) {
                         read_texture(
                             emissive_info,
+                            0,
                             gltf,
                             buffer_views,
                             buffers,
@@ -2675,17 +2689,45 @@ fn read_gltf_document(
                     } else {
                         None
                     };
-                    if let Some(info) = base_info.filter(|_| base_color_tex.is_none()) {
-                        warnings.dropped_image(info, "base-color images");
-                    }
-                    if let Some(info) = emissive_info.filter(|_| emissive_tex.is_none()) {
-                        warnings.dropped_image(info, "emissive images");
-                    }
-                    let uv_xf = base_xf
-                        .or_else(|| emissive_tex.as_ref().map(|_| emissive_xf))
+                    // The normal map shares that UV set too.
+                    let kept_xf =
+                        base_xf.or_else(|| emissive_tex.as_ref().map(|_| emissive_xf));
+                    let normal_info = mval.get("normalTexture");
+                    let normal_xf = texture_transform(normal_info);
+                    let normal_tex = if kept_xf.is_none_or(|xf| xf == normal_xf) {
+                        read_texture(
+                            normal_info,
+                            0,
+                            gltf,
+                            buffer_views,
+                            buffers,
+                            base_dir,
+                            &mut images,
+                        )
+                    } else {
+                        None
+                    };
+                    // Roughness-metallic and occlusion too, except that occlusion may have the second set.
+                    let kept_xf = kept_xf.or_else(|| normal_tex.as_ref().map(|_| normal_xf));
+                    let orm_info = pbr.and_then(|p| p.get("metallicRoughnessTexture"));
+                    let orm_xf = texture_transform(orm_info);
+                    let orm_tex = kept_xf
+                        .is_none_or(|xf| xf == orm_xf)
+                        .then(|| read_texture(orm_info, 0, gltf, buffer_views, buffers, base_dir, &mut images))
+                        .flatten();
+                    let kept_xf = kept_xf.or_else(|| orm_tex.as_ref().map(|_| orm_xf));
+                    let ao_info = mval.get("occlusionTexture");
+                    let ao_xf = texture_transform(ao_info);
+                    let occlusion_on_uv = ao_info.is_some_and(|i| texture_uv_set(i) == 0);
+                    let occlusion_tex = (!occlusion_on_uv || kept_xf.is_none_or(|xf| xf == ao_xf))
+                        .then(|| read_texture(ao_info, u64::from(!occlusion_on_uv), gltf, buffer_views, buffers, base_dir, &mut images))
+                        .flatten();
+                    let uv2_xf = occlusion_tex.as_ref().filter(|_| !occlusion_on_uv).map(|_| ao_xf);
+                    let uv_xf = kept_xf
+                        .or_else(|| occlusion_tex.as_ref().filter(|_| occlusion_on_uv).map(|_| ao_xf))
                         .unwrap_or_else(|| texture_transform(None));
                     let slot = out.materials.len() as u16;
-                    out.materials.push(Material {
+                    let material = Material {
                         name,
                         color: col,
                         metallic,
@@ -2697,23 +2739,38 @@ fn read_gltf_document(
                         double_sided,
                         base_color_tex,
                         emissive_tex,
-                        // shortcut: occlusionTexture / TEXCOORD_1 are not read back; re-run bake_ao_tex after load().
+                        normal_tex,
+                        occlusion_on_uv: occlusion_on_uv && occlusion_tex.is_some(),
+                        occlusion_tex,
+                        orm_tex,
                         ..Default::default()
-                    });
-                    mat_map.insert(mi, (slot, uv_xf));
-                    Some((slot, uv_xf))
+                    };
+                    warnings.material(mval, &material);
+                    if let Some(info) = base_info.filter(|_| material.base_color_tex.is_none()) {
+                        warnings.dropped_image(info, "base-color images");
+                    }
+                    if let Some(info) = emissive_info.filter(|_| material.emissive_tex.is_none()) {
+                        warnings.dropped_image(info, "emissive images");
+                    }
+                    out.materials.push(material);
+                    mat_map.insert(mi, (slot, uv_xf, uv2_xf));
+                    Some((slot, uv_xf, uv2_xf))
                 });
-            let mat_slot = mat.map(|(slot, _)| slot);
-            let uv_xf = mat.map_or(texture_transform(None), |(_, xf)| xf);
+            let mat_slot = mat.map(|(slot, _, _)| slot);
+            let uv_xf = mat.map_or(texture_transform(None), |(_, xf, _)| xf);
+            let local_uv2 = match mat.and_then(|(_, _, xf)| xf) {
+                Some(xf) => read_texcoord(prim, "TEXCOORD_1", false, accessors, buffer_views, buffers, pos_count, &xf)?,
+                None => None,
+            };
             if prim["attributes"].as_object().is_some_and(|attrs| {
                 attrs
                     .keys()
-                    .any(|key| key.starts_with("TEXCOORD_") && key != "TEXCOORD_0")
+                    .any(|key| key.starts_with("TEXCOORD_") && key != "TEXCOORD_0" && !(key == "TEXCOORD_1" && local_uv2.is_some()))
             }) {
                 warnings.record("extra UV sets TEXCOORD_1+");
             }
             let local_uvs =
-                read_texcoord0(prim, accessors, buffer_views, buffers, pos_count, &uv_xf)?;
+                read_texcoord(prim, "TEXCOORD_0", true, accessors, buffer_views, buffers, pos_count, &uv_xf)?;
 
             // Read triangle local indices (0..pos_count) so both vertices and COLOR_0 align.
             let local_indices: Vec<usize> = if let Some(idx_acc_i) =
@@ -2964,6 +3021,9 @@ fn read_gltf_document(
                             out.faces[fi].uvs =
                                 vec![uvs[col_ord[0]], uvs[col_ord[1]], uvs[col_ord[2]]];
                         }
+                        if let Some(ref uv2) = local_uv2 {
+                            out.faces[fi].uv2 = col_ord.map(|c| uv2[c]).to_vec();
+                        }
                     }
                 }
             } else {
@@ -3040,6 +3100,9 @@ fn read_gltf_document(
                                         out.faces[fi].uvs =
                                             vec![uvs[qc[0]], uvs[qc[1]], uvs[qc[2]], uvs[qc[3]]];
                                     }
+                                    if let Some(ref uv2) = local_uv2 {
+                                        out.faces[fi].uv2 = qc.map(|c| uv2[c]).to_vec();
+                                    }
                                     continue;
                                 }
                             }
@@ -3057,6 +3120,9 @@ fn read_gltf_document(
                     }
                     if let Some(ref uvs) = local_uvs {
                         out.faces[fi].uvs = vec![uvs[c0[0]], uvs[c0[1]], uvs[c0[2]]];
+                    }
+                    if let Some(ref uv2) = local_uv2 {
+                        out.faces[fi].uv2 = c0.map(|c| uv2[c]).to_vec();
                     }
                 }
             }

@@ -5,10 +5,55 @@
 
 use crate::analytic::SurfaceRef;
 use crate::math::Vec3;
-use crate::mesh::{edge_key, PolyMesh};
+use crate::mesh::{edge_key, Face, PolyMesh};
 use crate::sorting::SharedSort as _;
 use smallvec::{smallvec, SmallVec};
 use std::collections::HashMap;
+
+/// A face corner on its way through a cut: vertex, color and UV (each only when the face has them).
+#[derive(Clone, Copy)]
+struct Corner {
+    vert: usize,
+    color: Option<[f32; 4]>,
+    uv: Option<[f32; 2]>,
+}
+
+impl Corner {
+    fn of(f: &Face, i: usize) -> Self {
+        let n = f.verts.len();
+        Self {
+            vert: f.verts[i],
+            color: (f.colors.len() == n).then(|| f.colors[i]),
+            uv: (f.uvs.len() == n).then(|| f.uvs[i]),
+        }
+    }
+
+    /// The corner at new vertex `vert`, `t` of the way along the edge from `self` to `to`.
+    fn toward(&self, to: &Self, t: f64, vert: usize) -> Self {
+        fn mix<const N: usize>(a: Option<[f32; N]>, b: Option<[f32; N]>, t: f32) -> Option<[f32; N]> {
+            let (a, b) = (a?, b?);
+            Some(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t))
+        }
+        Self {
+            vert,
+            color: mix(self.color, to.color, t as f32),
+            uv: mix(self.uv, to.uv, t as f32),
+        }
+    }
+
+    /// Copy the attributes of `corners` onto the triangle `f`, matched by vertex.
+    fn write(corners: &[Self], f: &mut Face) {
+        let found: SmallVec<[&Self; 3]> = f
+            .verts
+            .iter()
+            .filter_map(|v| corners.iter().find(|c| c.vert == *v))
+            .collect();
+        if found.len() == f.verts.len() {
+            f.colors = found.iter().filter_map(|c| c.color).collect();
+            f.uvs = found.iter().filter_map(|c| c.uv).collect();
+        }
+    }
+}
 
 fn triangulate_for_deform(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     let mut cur = PolyMesh::new();
@@ -18,10 +63,13 @@ fn triangulate_for_deform(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     cur.weighted_normals = mesh.weighted_normals;
     cur.pivot = mesh.pivot;
     for (fi, f) in mesh.faces.iter().enumerate() {
+        let corners: SmallVec<[Corner; 8]> =
+            (0..f.verts.len()).map(|i| Corner::of(f, i)).collect();
         for tri in mesh.triangulate_face(fi) {
             let nf = cur.add_face(SmallVec::from_slice(&tri), op_id, None);
             cur.faces[nf].mat_id = f.mat_id;
             cur.faces[nf].tags = f.tags.clone();
+            Corner::write(&corners, &mut cur.faces[nf]);
         }
     }
     cur
@@ -117,10 +165,16 @@ pub fn refine_to_edge_len(mesh: &PolyMesh, target_len: f64, op_id: u32) -> PolyM
                     }
                 }
             }
+            let mut corners: SmallVec<[Corner; 6]> = (0..3).map(|i| Corner::of(f, i)).collect();
+            for k in (0..3).filter(|&k| m[k]) {
+                let mid = get_mid(v[k], v[(k + 1) % 3], &mut next.verts);
+                corners.push(corners[k].toward(&corners[(k + 1) % 3], 0.5, mid));
+            }
             for t in out {
                 let nf = next.add_face(SmallVec::from_slice(&t), op_id, None);
                 next.faces[nf].mat_id = f.mat_id;
                 next.faces[nf].tags = f.tags.clone();
+                Corner::write(&corners, &mut next.faces[nf]);
             }
         }
         cur = next;
@@ -137,7 +191,7 @@ pub fn refine_to_edge_len(mesh: &PolyMesh, target_len: f64, op_id: u32) -> PolyM
 /// Most slabs `deform` cuts a mesh into along its axis.
 pub const MAX_DEFORM_SLABS: usize = 64;
 
-fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
+pub(crate) fn subdivide_across_axis(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
     let ax = match axis {
         'x' | 'X' => 0,
         'y' | 'Y' => 1,
@@ -224,8 +278,11 @@ fn subdivide_triangulated_at_planes(
     let mut bounds: Vec<f64> = Vec::new();
     let mut piece: Vec<usize> = Vec::new();
     let mut tris: Vec<[usize; 3]> = Vec::new();
+    let mut corners: Vec<Corner> = Vec::new();
     for f in &cur.faces {
         let v = [f.verts[0], f.verts[1], f.verts[2]];
+        corners.clear();
+        corners.extend((0..3).map(|i| Corner::of(f, i)));
         let (t0, t1) = span(&cur, &f.verts);
         let crossed = between(planes, t0, t1);
         tris.clear();
@@ -256,6 +313,10 @@ fn subdivide_triangulated_at_planes(
                     first
                 });
                 let ids = (first..first + cut.len()).zip(planes[cut].iter().copied());
+                for (id, q) in ids.clone() {
+                    let c = corners[k].toward(&corners[(k + 1) % 3], (q - ta) / (tb - ta), id);
+                    corners.push(c);
+                }
                 if ta <= tb {
                     ring.extend(ids);
                 } else {
@@ -283,6 +344,7 @@ fn subdivide_triangulated_at_planes(
             let nf = out.add_face(SmallVec::from_slice(t), op_id, None);
             out.faces[nf].mat_id = f.mat_id;
             out.faces[nf].tags = f.tags.clone();
+            Corner::write(&corners, &mut out.faces[nf]);
         }
     }
     out

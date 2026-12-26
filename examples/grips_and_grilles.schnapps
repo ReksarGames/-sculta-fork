@@ -1,0 +1,20 @@
+# Repeated detail in one operation each: knurled and ribbed grips, a speaker grille, grooves on a
+# surface, bolts and a chain along a path, a web between two curves.
+mat("Steel", color=(0.55,0.57,0.6), metallic=0.8, roughness=0.4)
+mat("Rubber", color=(0.12,0.12,0.13), roughness=0.9)
+
+Handle = knurl(0.016, 0.1, n=20) | mat("Rubber")
+Knob = knurl(0.02, 0.018, n=24, pattern="ribs") | move(0.06,0,0) | mat("Rubber")
+Pad = knurl(size=(0.06,0.04), t=0.006, n=8, pattern="ribs") | move(0.13,0,0) | mat("Rubber")
+
+Grille = rect2d(0.16,0.1,r=0.012) | perforate2d(0.0025, 0.009, margin=0.008) | extrude2d(0,0.002) | move(0,0.15,0) | mat("Steel")
+
+Lid = box(0.16,0.1,0.02) | groove(rect2d(0.14,0.08,r=0.01), w=0.004, d=0.002) | move(0.2,0.15,0) | mat("Steel")
+Flange = cyl(0.05,0.01,48) | add(cyl(0.004,0.006,6) | along(circle2d(0.04), n=8) | move(0,0,0.0075)) | move(0.38,0.15,0) | mat("Steel")
+
+_link = torus(0.009,0.002,16,rings=6) | scale(1.4,1,1)
+Chain = _link | along([(0,-0.1,0),(0.08,-0.1,-0.03),(0.16,-0.1,0)], step=0.0185, twist=90) | mat("Steel")
+
+_low = [(0.1*cos(a*deg), 0.1*sin(a*deg), 0) for a in range(0,91,10)]
+_high = [(0.05*cos(a*deg), 0.05*sin(a*deg), 0.07) for a in range(0,91,10)]
+Web = web(_low, _high, 0.003, holes=[(0.2,0.45,0.01),(0.5,0.45,0.014),(0.8,0.45,0.01)]) | move(0.25,-0.1,0) | mat("Steel")

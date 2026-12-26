@@ -1,0 +1,24 @@
+# A button on a coil spring, with an armoured hose to a swinging arm.
+# Preview:  schnapps look --anim press --time 0.15 spring_button.schnapps
+# Export:   schnapps eval --strict --scene --out spring_button.glb spring_button.schnapps
+_steel = (0.62, 0.63, 0.65)
+Body = box(0.22, 0.12, 0.03, z0=0) | bevel(sharp, 0.005, segs=2)
+  | mat("Paint", color=(0.30, 0.38, 0.42), metallic=0.2, roughness=0.55)
+Guide = cyl(0.006, 0.028, z0=0.029, at=(-0.055, 0, 0)) | mat("Steel", color=_steel, metallic=0.9, roughness=0.35) | parent("Body")
+Button = cyl(0.030, 0.016, z0=0.090, at=(-0.055, 0, 0)) | bevel(top_rim, 0.004, segs=3)
+  | mat("Red", color=(0.6, 0.1, 0.08), roughness=0.4) | parent("Body")
+
+# Six turns between the body and the button: only its length changes, so it is given an axis.
+Spring = tube([(-0.055 + 0.017*cos(pi*i/6), 0.017*sin(pi*i/6), 0.032 + 0.056*i/72) for i in range(73)], r=0.002, segs=8)
+  | mat("Steel") | flex("Body", "Button", axis=z)
+
+Post = cyl(0.010, 0.13, z0=0.029, at=(0.075, 0.03, 0)) | mat("Steel") | parent("Body")
+Arm = box(0.09, 0.016, 0.014, at=(0.040, 0.03, 0.166)) | bevel(sharp, 0.003, segs=2)
+  | mat("Paint") | pivot((0.075, 0.03, 0.166)) | parent("Body")
+Hose = tube([(0.045, -0.035, 0.028), (0.045, -0.035, 0.075), (0.028, -0.030, 0.125), (0.004, 0.005, 0.135), (0.005, 0.03, 0.160)], r=0.006, segs=12, smooth=8)
+  | mat("Rubber", color=(0.03, 0.03, 0.035), roughness=0.75) | flex("Body", "Arm")
+
+anim("press", length=1.0)
+  | slide("Button", dir="-z", keys=[(0.05, 0), (0.15, 0.030, "in"), (0.30, 0.030), (0.95, 0, "settle")])
+anim("swing", length=1.4)
+  | turn("Arm", axis=z, keys=[(0.1, 0), (0.7, 80, "overshoot"), (1.3, 0, "in_out")])

@@ -1,6 +1,6 @@
-# Animation: rigid moving parts, plan and open gaps
+# Animation: moving and flexible parts, plan and open gaps
 
-Status: stage 1 (rigid parts) works, see below. Stage 2 (skinned bodies) is planned. Import still drops skeletons, skin weights, morph targets and animations.
+Status: rigid parts and flexible parts (cables, hoses, springs) work, see below. Stage 2: a helper script makes a rigged hand grip an item; bodies are not planned. Import still drops skeletons, skin weights, morph targets and animations.
 
 ## Stage 1: rigid moving parts
 
@@ -36,7 +36,7 @@ Lid = box(0.4, 0.02, 0.3, at=(0, 0.21, 0)) | pivot((0, 0.2, -0.15))
 anim("open") | turn("Lid", axis="-x", keys=[(0, 0), (0.8, 105)])
 ```
 
-- `ease` is `linear` (default), `in`, `out` or `in_out`, applied between neighbouring keys: `u`, `u²`, `1 - (1 - u)²` and `u²(3 - 2u)`, where `u` goes from 0 to 1.
+- `ease` is `linear` (default), `in`, `out` or `in_out`, applied between neighbouring keys: `u`, `u²`, `1 - (1 - u)²` and `u²(3 - 2u)`, where `u` goes from 0 to 1. Three more swing, see [Livelier motion](#livelier-motion).
 - A key may set the ease of the segment that ends at it: `keys=[(0, 0), (0.4, 90, "in"), (0.5, 80, "out"), (0.6, 90, "in")]` falls, hits and rebounds.
 - One clip may move many parts; a part may both turn and slide in it.
 - Several slides of one part add up. Several turns apply in statement order, each about a fixed scene axis through the pivot, as `| rot() | rot()` does to a mesh. So write the part's own spin first and the swing that carries it after. Turns about one axis add up, also where their keys overlap.
@@ -53,6 +53,25 @@ A group is a node of its own in the file, so it moves like a part. Name it by it
 group("cab/door", ["Panel", "Knob"], pivot=(0.4, 0, 0))
 anim("open") | turn("cab/door", axis=z, keys=[(0, 0), (0.8, 95)], ease="out")
 ```
+
+### Livelier motion
+
+Three more values of `ease`, for one segment or for all of them. Each ends exactly on its key.
+
+| Ease | Motion | For |
+|---|---|---|
+| `overshoot` | Goes a tenth too far, then comes back | A lever thrown by hand, a lid that hits its stop softly |
+| `settle` | Reaches the key at about a fifth of the time, then swings about it, less every time. The first swing goes a quarter of the way too far, the next one a twentieth | A released spring, a needle, a hanging lamp |
+| `shake` | Goes straight, or stays when both keys are equal, and trembles 10 times a second, less and less. The size is 1/25 of the way the whole track goes | The jolt after a hit, a machine that starts |
+
+```
+anim("pull")
+  | turn("Lever", axis=x, keys=[(0.1, 0), (0.45, 75, "in"), (1.0, 75, "shake")])     # falls, hits the stop, trembles
+anim("release")
+  | turn("Lever", axis=x, keys=[(0, 75), (1.2, 0)], ease="settle")
+```
+
+`overshoot` and `settle` leave the range of the keys: leave room for that at a hard stop, or use `shake`. `check` sees the baked motion and names what it hits. They are baked at 60 keys a second.
 
 ### Linked parts
 
@@ -83,6 +102,34 @@ anim("open")
 - An aimed part takes its whole turn from `aim()`; it may still slide.
 - It turns the shortest way from its rest pose, relative to its parent, so it does not roll about its own length.
 - The target must not move with the part that aims at it.
+
+### Flexible parts
+
+`| flex("Body", "Lever")` ties the two ends of a part to two other parts or groups. The part then bends in every clip that moves either of them. There is nothing to write in the clip.
+
+```
+Cable = tube([(0.05, 0, 0.05), (0.09, 0, 0.04), (0.12, 0, 0.12), (0.03, 0, 0.25)], r=0.005, smooth=8)
+  | flex("Body", "Lever")
+Spring = tube([(0.017*cos(pi*i/6), 0.017*sin(pi*i/6), 0.03 + 0.056*i/72) for i in range(73)], r=0.002, segs=8)
+  | flex("Body", "Button", axis=z)
+```
+
+- **Cable or hose**: without `axis` the centre line is traced along the body. While it has slack it keeps its length: the bow gets deeper when the ends come together and flatter when they part. When it is taut it stretches. It leaves both ends in the direction it is modelled in, turned with the part that holds the end.
+- **Spring**: `axis=` is the direction of its length. It is pressed, drawn out and leaned evenly. A coil needs it: a line traced along the wire winds too much and is refused. A straight hose works either way.
+- The parts that hold the ends must exist above the line. Their order does not matter: each end goes to the part that it is nearer to.
+- Model slack as a visible bow. A part modelled straight is compressed, it does not buckle.
+- A bend finds its shape by itself: the part springs towards the way it is modelled and spreads a sharp bend along its length.
+- It needs vertices along its length to bend: `smooth=` or more points in the path. A part with a long bare piece warns.
+- It takes no `turn()`, `slide()`, `aim()`, `hide()` or `show()` itself. `parent()` only sets where it is written, a hidden parent hides it.
+- `check` does not look for collisions of a flexible part, and says so. Look at a video.
+- A turn of more than half a circle between the two ends is taken the short way round.
+- What hangs on a flexible part with `parent()` does not bend with it. Hang a plug on the part that holds that end.
+
+Examples: [lever_cable.schnapps](../examples/animated/lever_cable.schnapps), [spring_button.schnapps](../examples/animated/spring_button.schnapps).
+
+**In the file** it is a skin: 13 joints in a row, two of them for each vertex, and ordinary `translation` and `rotation` keys, at least 30 a second. The joints lie side by side under a node `Cable_rig`, not one below the other: no error adds up along the row, and the end joints sit exactly on their parts. Only a clip that moves an end gets keys, and a scene without such a clip gets no skin. Godot 4 makes a `Skeleton3D` of it and puts the mesh under that, so the path of the part changes: find it by name.
+
+**Why a skin and not morph targets.** Both survive glTF and the Godot importer. A morph target moves each vertex in a straight line, so a cable that swings around needs a full copy of the mesh for every few degrees, in every clip. The joints cost the same for a mesh of any size, one skin serves all clips, a game can pose them itself, and the bend stays round between keys.
 
 ### Swapping parts
 
@@ -136,9 +183,58 @@ anim 'open' 1.5 s: 3 pair(s) collide, deepest first
 - A pair gets at most 4000 looks. If that is not enough, the report says `not every step was checked`, names the pair and gives the movement between two looks.
 - Parent and child are compared too. Parts that move together, colliders and consumed operands are not. Every clip is played alone from the rest pose.
 
-## Stage 2: skinned hands and bodies
+## Stage 2: a hand that grips an item
 
-A skeleton, skin weights, finger contact and inverse kinematics. This is close to a separate program. A companion tool that reads the GLB of the item, solves the grip and writes the clip into the GLB of the hand fits better than the modelling kernel. From the kernel it needs one thing: a signed distance grid of a part (`schnapps sdf part -o grid.npz`).
+The kernel has no skeletons. A script next to it, [grip.py](../research/hand_helper/grip.py) (Python and numpy, no Blender), reads the GLB of a rigged hand and the GLB of an item, solves the hold and writes a copy of the hand with one clip more: open hand, closing in 0.35 s, hold.
+
+```sh
+python3 research/hand_helper/grip.py hand.glb item.glb out.glb --like some_idle_clip   # solve, write, check
+python3 research/hand_helper/grip.py out.glb item.glb --clip item_grip                 # only check a clip
+python3 research/hand_helper/test_grip.py                                              # its test, about a minute
+```
+
+- **Hand.** Bones `hand.R`, `item.R` (a child of it) and `index_1.R` .. `thumb_3.R`; Y along the bone, a joint closes about its -X. The item sits on `item.R` with its own origin. Clips and data that were in the file stay byte for byte.
+- **`--like CLIP`** places the arm as the first frame of that clip. Without it the arm is in the rest pose.
+- **`--hold`** names the hold. Without it the size decides:
+
+| Hold | Chosen when | What touches |
+|---|---|---|
+| `wrap` | nothing else fits; the middle size is at most 95 mm | palm, four fingers, the thumb round the other side |
+| `pinch` | at most 70 x 50 x 32 mm | thumb against index and middle finger; a longer item looks out past the index finger |
+| `card` | at most 16 mm thick, at least 60 x 35 mm | thumb on the face, three fingers behind |
+
+- **`--flip end|face|both`** shows the other end of the item, or the other face of a flat one. The script does not know where the label is.
+- **`--scale`** for an item that is shown at another size than in its file. **`--obj DIR`** writes the final hold as `hand.obj` and `item.obj`, to look at with `schnapps look`.
+
+How it solves: a signed distance grid of the item (built in numpy, 2 to 30 s, by the number of triangles), 12 starting poses, least squares over 27 numbers (joints with a natural range, spread of the fingers, three axes at the base of the thumb, place of the item), then the thin edges of the item are pressed out of the skin.
+
+### The check
+
+It plays the written file and prints for every digit the deepest point in the item, in the hold and on the way, and how many points of the skin are within 1 mm. Exit code 1 when a digit is deeper than 2.5 mm (`--max-depth`), a digit is more than 3 mm in another (`--max-cross`), a digit of the hold does not touch, or the thumb is not on the other side: a wrap must go 200 degrees round the item, in a pinch and a card the thumb must press at 130 degrees or more against the fingers.
+
+The numbers do not replace the picture. An earlier version touched with all five digits while its thumb stuck out sideways. Look at the hold from a few sides and from the eyes of the player.
+
+### What it did
+
+One gloved hand of 7600 points, on a laptop. All of them were looked at.
+
+| Item | Hold | Time | Deepest | Check |
+|---|---|---|---|---|
+| Fuse, 175 x 56 x 56 mm | wrap | 41 s | 1.1 mm | passed |
+| Injector, 145 x 30 x 30 mm | wrap | 41 s | 1.2 mm | passed |
+| Device with two horns, 130 x 85 x 60 mm, 5400 triangles | wrap | 71 s | 1.9 mm | passed |
+| Vial, 51 x 15 x 15 mm | pinch | 25 s | 1.6 mm | passed |
+| Badge, 45 x 38 x 9 mm | pinch | 21 s | 2.4 mm, a finger that does not hold | passed |
+| Key, 105 x 27 x 14 mm | pinch, named | 21 s | 0.9 mm | passed |
+| Key card, 86 x 54 x 4 mm | card | 25 s | 1.3 mm | passed |
+| Tag on a chain, 100 x 37 x 6 mm | card | 34 s | 0.8 mm | failed: the index finger does not touch |
+
+### Limits
+
+- Right hand only, no open palm, no two hands, no bodies of characters. The arm does not move in the clip.
+- The middle and the axes of the item come from its bounding box. A chain, a strap or a handle on one side shifts them, see the tag.
+- Fingers stop at the skin and do not press flat.
+- Tried on one real hand and the hand of the test. Another hand may need other starts in `HOLDS`.
 
 ## Open gaps
 
@@ -147,7 +243,9 @@ Found while modelling items with moving parts. One row per gap: what was needed,
 | Date | Needed | Now | Workaround |
 |---|---|---|---|
 | 2026-12-22 | Moving one copy of `inst()` | Refused: copies share a GPU instancing node | Make it a named part, or give the moving copies a `group=` and move that |
-| 2026-12-22 | A part that bends or stretches: a cable that trails a lever, a spring that winds up | Refused: a clip moves whole parts | A chain of rigid links |
+| 2026-12-25 | A flexible part held at more than its two ends: a clip in the middle, a branch, a chain drive | Not possible: `flex()` has two ends | Several flexible parts, end to end |
+| 2026-12-25 | A cable that sags by its weight, swings after the stop, or lies on another part | It has a shape for each pose, no weight and no contact | Model the sag; `settle` on the lever moves the cable too |
+| 2026-12-25 | `aim()` or `parent()` onto a point of a flexible part | They see the part unbent | Use the part that holds that end |
 | 2026-12-22 | Marks inside Godot | Its importer ignores animation `extras` | Read `GLTFState.json` |
 | 2026-12-22 | Clips of a file read by `load_scene()` | Dropped with a warning, as before | Write the clip in the script |
 | 2026-12-22 | `refimage()` planes in a video | Hidden: they are placed by bounds that change with the pose | `--time` with `--ref` |

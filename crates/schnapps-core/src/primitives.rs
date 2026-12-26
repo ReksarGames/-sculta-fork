@@ -686,8 +686,51 @@ fn revolve_fill_warning(pts: &[(f64, f64)]) -> Option<String> {
     }
     Some(format!(
         "The open revolve profile never reaches r=0, so both ends were joined to the axis. \
-         For a hollow ring, end the profile on its first point ({r0}, {z0})."
+         For a hollow ring, write closed=true or end the profile on its first point ({r0}, {z0})."
     ))
+}
+
+/// Round every corner of a polyline to an arc of radius `radius` (a pipe elbow), so a swept tube
+/// keeps its straight runs. Returns the path, the source point of each path point, and the
+/// smallest radius used: a corner whose runs are too short gets a tighter arc.
+pub fn bend_corners(pts: &[Vec3], radius: f64, closed: bool) -> (Vec<Vec3>, Vec<usize>, f64) {
+    let n = pts.len();
+    let (mut path, mut src, mut least) = (Vec::new(), Vec::new(), radius);
+    for i in 0..n {
+        let corner = closed || (i > 0 && i + 1 < n);
+        let (prev, p, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (a, b) = (prev - p, next - p);
+        let (la, lb) = (a.len(), b.len());
+        if !corner || la < 1e-12 || lb < 1e-12 {
+            path.push(p);
+            src.push(i);
+            continue;
+        }
+        let (a, b) = (a * (1.0 / la), b * (1.0 / lb));
+        let turn = PI - a.dot(b).clamp(-1.0, 1.0).acos();
+        if turn < 1e-3 || PI - turn < 1e-3 {
+            path.push(p);
+            src.push(i);
+            continue;
+        }
+        // A run between two corners is shared by both; one that ends free is all this corner's.
+        let room = |len: f64, shared: bool| if shared { len * 0.5 } else { len } * 0.999;
+        let run = (radius * (turn * 0.5).tan())
+            .min(room(la, closed || i > 1))
+            .min(room(lb, closed || i + 2 < n));
+        let r = run / (turn * 0.5).tan();
+        least = least.min(r);
+        let bisector = (a + b).normalized();
+        let centre = p + bisector * (r / (turn * 0.5).cos());
+        let from = p + a * run - centre;
+        let steps = (turn / (15.0 * PI / 180.0)).ceil().max(2.0) as usize;
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            path.push(centre + from * (t * turn).cos() - a * (r * (t * turn).sin()));
+            src.push(i);
+        }
+    }
+    (path, src, least)
 }
 
 /// Revolve a (radius, z) profile around Z. Open profiles close to the axis.
@@ -745,15 +788,20 @@ pub fn make_revolve_with_max_segs(
         return Err("revolve profile collapsed to fewer than 2 distinct points".into());
     }
     let last = *pts.last().expect("revolve profile has at least 2 points");
-    let closed_loop = (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7;
+    // Ends at one height off the axis can only be a ring: closing both to the axis would lay two
+    // opposite discs over each other.
+    let ring_at_one_height =
+        pts.len() > 2 && pts[0].0 > 1e-7 && last.0 > 1e-7 && (pts[0].1 - last.1).abs() < 1e-12;
+    let closed_at_start = (pts[0].0 - last.0).hypot(pts[0].1 - last.1) < 1e-7;
+    let closed_loop = closed_at_start || ring_at_one_height;
     let warning = if closed_loop {
         None
     } else {
         revolve_fill_warning(&pts)
     };
-    if closed_loop {
+    if closed_at_start {
         pts.pop();
-    } else {
+    } else if !closed_loop {
         if pts[0].0 > 1e-7 {
             pts.insert(0, (0.0, pts[0].1));
         }
@@ -2022,12 +2070,32 @@ pub fn make_loft_interp(
         }
     }
     let mut ordered = sections.to_vec();
-    ordered.sort_shared_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some(pair) = ordered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-        return Err(format!(
-            "loft requires distinct section elevations (z={} is repeated)",
-            pair[0].0
-        ));
+    let rises = sections.windows(2).any(|p| p[1].0 > p[0].0);
+    let falls = sections.windows(2).any(|p| p[1].0 < p[0].0);
+    if rises && falls {
+        // The outline turns back (a rolled-in rim): the list order is the shape. Sorting by z
+        // would build another solid without a word.
+        if interp != LoftInterp::Linear {
+            return Err("loft: the section z values turn back, which interp= does not support; list more sections instead".into());
+        }
+        // The same outline at the same height twice: the wall folds onto itself.
+        if let Some((z, _)) = ordered
+            .iter()
+            .enumerate()
+            .find_map(|(i, a)| ordered[..i].contains(a).then_some(a))
+        {
+            return Err(format!(
+                "loft requires distinct section elevations (z={z} is repeated with the same outline)"
+            ));
+        }
+    } else {
+        ordered.sort_shared_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some(pair) = ordered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return Err(format!(
+                "loft requires distinct section elevations (z={} is repeated)",
+                pair[0].0
+            ));
+        }
     }
 
     let k0 = ordered[0].1.len();
@@ -2456,10 +2524,22 @@ pub fn make_sheet(
     }
 
     let half_t = 0.5 * thickness;
+    let poles: Vec<bool> = (0..rows)
+        .map(|r| (r == 0 || r == rows - 1) && grid[r].iter().all(|p| (*p - grid[r][0]).len() < 1e-9))
+        .collect();
     let mut m = PolyMesh::new();
     let mut front = vec![vec![0usize; cols]; rows];
     let mut back = vec![vec![0usize; cols]; rows];
     for r in 0..rows {
+        // An end row of one repeated point is a pole: a single vertex pair, no hole to rim.
+        if poles[r] {
+            let sum = normals[r].iter().fold(Vec3::ZERO, |s, &n| s + n);
+            let n = if sum.len_sq() > 1e-24 { sum.normalized() } else { any_valid_n };
+            let (f, b) = (m.add_vert(grid[r][0] + n * half_t), m.add_vert(grid[r][0] - n * half_t));
+            front[r].fill(f);
+            back[r].fill(b);
+            continue;
+        }
         for c in 0..cols {
             let n = if normals[r][c].len_sq() > 1e-24 {
                 normals[r][c].normalized()
@@ -2490,16 +2570,19 @@ pub fn make_sheet(
     for r in 0..(rows - 1) {
         for c in 0..n_u {
             let cn = (c + 1) % cols;
-            m.add_face(
-                smallvec![front[r][c], front[r][cn], front[r + 1][cn], front[r + 1][c]],
-                op_id,
-                Some("front"),
-            );
-            m.add_face(
-                smallvec![back[r][c], back[r + 1][c], back[r + 1][cn], back[r][cn]],
-                op_id,
-                Some("back"),
-            );
+            let mut f: smallvec::SmallVec<[usize; 4]> =
+                smallvec![front[r][c], front[r][cn], front[r + 1][cn], front[r + 1][c]];
+            let mut b: smallvec::SmallVec<[usize; 4]> =
+                smallvec![back[r][c], back[r + 1][c], back[r + 1][cn], back[r][cn]];
+            if poles[r] {
+                f.remove(1);
+                b.pop();
+            } else if poles[r + 1] {
+                f.pop();
+                b.remove(1);
+            }
+            m.add_face(f, op_id, Some("front"));
+            m.add_face(b, op_id, Some("back"));
         }
     }
 
